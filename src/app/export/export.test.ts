@@ -53,7 +53,7 @@ describe("/export/daily and /export/journal", () => {
     const lines = text.trimEnd().split("\r\n");
     expect(lines[0]).toBe(
       "day,recovery_pct,strain,sleep_performance_pct,sleep_minutes,sleep_consistency_pct,hrv_ms,resting_hr_bpm,respiratory_rate_rpm,spo2_pct,skin_temperature_deviation_c,stress_avg,steps,weight_kg,body_fat_pct," +
-        "distance_km,floors,elevation_m,active_minutes,light_minutes,azm_minutes,active_calories_kcal,sedentary_minutes,avg_hr_bpm," +
+        "distance_km,floors,elevation_m,active_minutes,light_minutes,azm_minutes,active_calories_kcal,sedentary_minutes,avg_hr_bpm,min_hr_bpm,max_hr_bpm,zone_kcal_light_kcal,zone_kcal_moderate_kcal,zone_kcal_vigorous_kcal,zone_kcal_peak_kcal," +
         "water_ml,calories_in_kcal,protein_g,carbs_g,fat_g,glucose_mg_dl,core_temp_c,swim_strokes",
     );
     const head = lines[0].split(",");
