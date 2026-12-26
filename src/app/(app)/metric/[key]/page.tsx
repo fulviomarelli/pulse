@@ -11,9 +11,11 @@ import { DetailShell } from "@/components/shells/DetailShell"
 import { EmptyState } from "@/components/shells/EmptyState"
 import { MetricState } from "@/components/shells/MetricState"
 import { SectionShell } from "@/components/shells/SectionShell"
+import { CALC_META, getCalculatedMetricDetail, isCalcDetailKey } from "@/server/queries/dataCatalogue"
 import { getMetricDetail, isDetailKey, type MetricDetailVM } from "@/server/queries/metric"
 import { pageDay, type SearchParams } from "../../_lib/day"
 import { mapMetric } from "../../_lib/view"
+import { CalcMetricChart } from "./CalcMetricChart"
 import { RangeStats, RangeStatsCard } from "./RangeStats"
 import { METRIC_GRID, MetricSection } from "./sections"
 
@@ -30,12 +32,55 @@ const STACK: Record<"calories" | "distance", readonly TrendSeries[]> = {
 
 export async function generateMetadata({ params }: PageProps<"/metric/[key]">) {
   const { key } = await params
+  if (isCalcDetailKey(key)) return { title: CALC_META[key].label }
   return { title: isDetailKey(key) ? DASHBOARD_LABEL[key] : "Metric" }
 }
 
 /** A metric's own screen `/metric/[key]?d=&r=` (spec §11 MD1): the day, its history, then the metric's own sections. */
 export default async function MetricPage({ params, searchParams }: PageProps<"/metric/[key]">) {
   const { key } = await params
+  if (isCalcDetailKey(key)) {
+    const { d, ctx } = await pageDay(searchParams as SearchParams, `/metric/${key}`)
+    const vm = await getCalculatedMetricDetail(key, d, ctx)
+    return (
+      <DetailShell
+        title={vm.label}
+        backHref="/data"
+        dateSwitcher={{ mode: "day" }}
+        hero={
+          <div className="space-y-1 py-1 text-center">
+            <p className="font-numeric text-[52px] leading-none font-bold tabular-nums">
+              {vm.latest != null ? vm.latest : "—"}
+              <span className="ml-2 text-lg font-medium text-muted-foreground">{vm.unit}</span>
+            </p>
+            {vm.latestDay && <p className={CAPTION}>Latest: {vm.latestDay}</p>}
+          </div>
+        }
+        primary={
+          <div className="space-y-4">
+            <SectionShell variant="card" title="Trend">
+              <CalcMetricChart points={vm.points} day={d} unit={vm.unit} />
+            </SectionShell>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl bg-foreground/[0.04] p-3">
+                <p className={CAPTION}>30d average</p>
+                <p className="font-numeric text-xl font-bold tabular-nums">{vm.avg30 ?? "—"}</p>
+              </div>
+              <div className="rounded-xl bg-foreground/[0.04] p-3">
+                <p className={CAPTION}>30d min</p>
+                <p className="font-numeric text-xl font-bold tabular-nums">{vm.min30 ?? "—"}</p>
+              </div>
+              <div className="rounded-xl bg-foreground/[0.04] p-3">
+                <p className={CAPTION}>30d max</p>
+                <p className="font-numeric text-xl font-bold tabular-nums">{vm.max30 ?? "—"}</p>
+              </div>
+            </div>
+            <p className={`${CAPTION} text-pretty`}>{vm.about}</p>
+          </div>
+        }
+      />
+    )
+  }
   if (!isDetailKey(key)) notFound()
   const { d, timeZone, timeFormat, ctx } = await pageDay(searchParams as SearchParams, `/metric/${key}`)
   const vm = await getMetricDetail(key, d, ctx)

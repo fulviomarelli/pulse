@@ -38,6 +38,10 @@ export default async function MorePage() {
       {/* One 640 px column, as Settings: a list reads top to bottom, and side-by-side columns sharing grid rows
           left holes whenever one section was shorter (no reports yet). */}
       <div className={MORE_COLUMN}>
+        <LinkList
+          title="All Data"
+          rows={[{ icon: Database, label: "All Data & Indices", aside: "6 categories", href: "/data" }]}
+        />
         <LinkList title="Account & settings" rows={settings} className="xl:hidden" />
         <LinkList title="Reports" rows={reports} />
         <LinkList

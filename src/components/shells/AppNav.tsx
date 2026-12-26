@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
-import { CalendarDays, createLucideIcon, HeartPulse, Menu, NotebookPen, Settings, type LucideIcon } from "lucide-react"
+import { CalendarDays, createLucideIcon, Database, HeartPulse, Menu, NotebookPen, Settings, type LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Mark } from "@/components/brand/Mark"
 import { Wordmark } from "@/components/brand/Wordmark"
@@ -143,7 +143,10 @@ function Rail({ current, wide, pathname }: { current: number; wide: boolean; pat
 /** Laptop sidebar, 232 px, floating (inferred, I2), with Settings under a hairline. */
 function Sidebar({ current, pathname }: { current: number; pathname: string }) {
   // Reports, Trends and the rest live in More (U21), so each destination is listed once.
-  const extra = [{ href: "/settings", match: "/settings", label: "Settings", icon: Settings }]
+  const extra = [
+    { href: "/data", match: "/data", label: "Data", icon: Database },
+    { href: "/settings", match: "/settings", label: "Settings", icon: Settings },
+  ]
   const extraActive = extra.some((e) => pathname.startsWith(e.match))
   const tab = extraActive ? -1 : current
   const go = useTabNavigate()
