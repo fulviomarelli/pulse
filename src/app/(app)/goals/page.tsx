@@ -18,7 +18,7 @@ export default async function GoalsPage() {
     <DetailShell
       title="Weekly Plan"
       subtitle={rangeLabel(vm.weekStart, vm.weekEnd)}
-      backHref="/more"
+      backHref="/calendar"
       hero={
         <div className="py-2 text-center">
           <p className="font-numeric text-[56px] leading-none font-bold tabular-nums">{vm.overallPct}%</p>

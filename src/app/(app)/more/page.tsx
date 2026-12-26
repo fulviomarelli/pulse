@@ -43,6 +43,7 @@ export default async function MorePage() {
         <LinkList
           title="Planning & tools"
           rows={[
+            { icon: CalendarDays, label: "Training Calendar", aside: "Intervals view", href: "/calendar" },
             { icon: Target, label: "Weekly Plan & Goals", href: "/goals" },
             { icon: Utensils, label: "Nutrition & Calorie Balance", href: "/nutrition" },
             { icon: Brain, label: "Coach Memory", href: "/coach/memory" },
