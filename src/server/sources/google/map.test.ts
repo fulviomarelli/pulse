@@ -13,8 +13,8 @@ const ts = (iso: string) => Date.parse(iso) / 1000;
 describe("daily mappers", () => {
   it("map each daily type's fields to daily_metrics columns, casting int64 strings", () => {
     expect(mapDaily("daily-heart-rate-variability", points("daily-heart-rate-variability"), TZ)).toEqual([
-      { day: "2026-10-02", hrvMs: 44.5, hrvDeepMs: 49.25 },
-      { day: "2026-10-01", hrvMs: 41.5, hrvDeepMs: 47 },
+      { day: "2026-10-02", hrvMs: 44.5, hrvDeepMs: 49.25, hrvEntropy: 2.5, nonRemHrBpm: 55 },
+      { day: "2026-10-01", hrvMs: 41.5, hrvDeepMs: 47, hrvEntropy: 2.25, nonRemHrBpm: 56 },
     ]);
     expect(mapDaily("daily-resting-heart-rate", points("daily-resting-heart-rate"), TZ)).toContainEqual({
       day: "2026-10-01",
@@ -31,7 +31,9 @@ describe("daily mappers", () => {
       { day: "2026-10-01", hrZones: [98, 118, 137, 157, 186] },
       { day: "2026-09-30", hrZones: null },
     ]);
-    expect(mapDaily("daily-oxygen-saturation", points("daily-oxygen-saturation"), TZ)).toEqual([{ day: "2026-10-01", spo2Pct: 96.4 }]);
+    expect(mapDaily("daily-oxygen-saturation", points("daily-oxygen-saturation"), TZ)).toEqual([
+      { day: "2026-10-01", spo2Pct: 96.4, spo2LowPct: 94, spo2HighPct: 98, spo2SdPct: 1.1 },
+    ]);
     expect(mapDaily("daily-vo2-max", points("daily-vo2-max"), TZ)).toEqual([{ day: "2026-09-30", vo2maxDaily: 44.1 }]);
   });
 
@@ -152,7 +154,7 @@ describe("sleep", () => {
 
 describe("exercises", () => {
   it("map to their local start day with type, name, calories and metres", () => {
-    expect(mapExercises(points("exercise"), TZ)).toEqual([
+    expect(mapExercises(points("exercise"), TZ)).toMatchObject([
       {
         id: "users/me/dataTypes/exercise/dataPoints/exercise-a",
         day: "2026-10-01",
@@ -193,9 +195,10 @@ describe("height and heart-rhythm records", () => {
     const h = (t: string, mm: string) => ({ height: { sampleTime: { physicalTime: t }, heightMillimeters: mm } });
     expect(mapHeight([h("2026-01-01T00:00:00Z", "1800"), h("2026-06-01T00:00:00Z", "1805")])).toEqual({ ts: 1780272000, cm: 180.5 });
   });
-  it("keeps an ECG's result and bpm, never its waveform", () => {
+  it("keeps an ECG's result, bpm and gzipped waveform when present", () => {
     const [r] = mapRecords("electrocardiogram", [{ name: "e1", electrocardiogram: { interval: { startTime: "2026-10-03T06:00:00Z" }, resultClassification: "NORMAL_SINUS_RHYTHM", beatsPerMinuteAvg: "64", waveformSamples: [1, 2, 3] } }], "Asia/Kolkata");
-    expect(r).toEqual({ id: "e1", kind: "ecg", ts: 1791007200, day: "2026-10-03", data: { result: "NORMAL_SINUS_RHYTHM", avgBpm: 64 } });
+    expect(r).toMatchObject({ id: "e1", kind: "ecg", ts: 1791007200, day: "2026-10-03", data: { result: "NORMAL_SINUS_RHYTHM", avgBpm: 64 } });
+    expect(r.waveformGz).toBeTruthy();
   });
 });
 

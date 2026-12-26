@@ -25,10 +25,11 @@ const GROUPS: { key: string; label: string; types: string[] }[] = [
   { key: "zones", label: "Heart rate zones", types: ["daily-heart-rate-zones", "time-in-heart-rate-zone"] },
   { key: "spo2", label: "Blood oxygen", types: ["daily-oxygen-saturation"] },
   { key: "exercise", label: "Exercise", types: ["exercise"] },
-  { key: "vo2max", label: "VO2 max", types: ["daily-vo2-max", "run-vo2-max"] },
+  { key: "vo2max", label: "VO2 max", types: ["daily-vo2-max", "run-vo2-max", "vo2-max"] },
   { key: "calories", label: "Calories", types: ["total-calories"] },
   { key: "weight", label: "Weight and body fat", types: ["weight", "body-fat", "height"] },
-  { key: "activity", label: "Distance, floors and active minutes", types: ["distance", "floors", "altitude", "active-zone-minutes", "active-minutes", "active-energy-burned", "sedentary-period", "heart-rate-daily", "swim-lengths-data"] },
+  { key: "activity", label: "Distance, floors and active minutes", types: ["distance", "floors", "altitude", "active-zone-minutes", "active-minutes", "active-energy-burned", "sedentary-period", "heart-rate-daily", "calories-in-heart-rate-zone", "activity-level", "basal-energy-burned", "swim-lengths-data", "swim-lengths-list"] },
+  { key: "biometrics", label: "Intraday HRV, SpO2 and sleep breathing", types: ["heart-rate-variability", "oxygen-saturation", "respiratory-rate-sleep-summary"] },
   // logged-entries: Journal › Log's import of entries logged in other apps (sync.ts LOG_IMPORT_KEY).
   { key: "nutrition", label: "Food and water", types: ["hydration-log", "nutrition-log", "logged-entries"] },
   { key: "vitals", label: "Glucose and core temperature", types: ["blood-glucose", "core-body-temperature"] },
@@ -41,7 +42,7 @@ const GROUPS: { key: string; label: string; types: string[] }[] = [
  * the next sign-in, a type the account never has) shows in Settings, but never turns the sync dot red or holds the
  * import banner open.
  */
-const OPTIONAL_TYPES = new Set(GROUPS.filter((g) => ["zones", "activity", "nutrition", "vitals", "rhythm"].includes(g.key)).flatMap((g) => g.types).concat("height"));
+const OPTIONAL_TYPES = new Set(GROUPS.filter((g) => ["zones", "activity", "biometrics", "nutrition", "vitals", "rhythm"].includes(g.key)).flatMap((g) => g.types).concat("height", "vo2-max"));
 
 /** Types every Google account syncs: the shell's sync dot and the import banner follow these alone. */
 const CORE_TYPES = new Set(GROUPS.flatMap((g) => g.types).filter((t) => !OPTIONAL_TYPES.has(t)));

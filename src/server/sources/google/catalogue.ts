@@ -68,7 +68,13 @@ export const DATA_TYPES = {
   "nutrition-log": { ...rollup, member: "interval.civil_start_time" },
   "blood-glucose": rollup,
   "core-body-temperature": rollup,
-  "swim-lengths-data": rollup,
+  "swim-lengths-data": { ...rollup, member: "interval.start_time" },
+  "calories-in-heart-rate-zone": rollup,
+  "heart-rate-variability": { ...sample, maxDays: 14 },
+  "oxygen-saturation": { ...sample, maxDays: 14 },
+  "respiratory-rate-sleep-summary": sample,
+  "activity-level": { member: "interval.start_time", maxDays: 14, pageSize: PAGE, dailyRollUp: false },
+  "basal-energy-burned": { member: "interval.start_time", maxDays: 14, pageSize: PAGE, dailyRollUp: false },
   // Heart-rhythm records and height: rare points, listed by time.
   // ECG filters on start time with `>=` only (buildFilter), so one window covers the whole range.
   electrocardiogram: { member: "interval.start_time", maxDays: 3650, pageSize: 25, dailyRollUp: false },

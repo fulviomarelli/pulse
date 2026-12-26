@@ -66,7 +66,15 @@ describe("EditDashboard", () => {
     open()
     const search = await screen.findByRole("searchbox", { name: "Search metrics" })
     fireEvent.change(search, { target: { value: "cal" } })
-    expect(screen.getAllByRole("button", { name: /^Add / }).map((b) => b.textContent)).toEqual(["Calories", "Active calories", "Calories eaten"])
+    expect(screen.getAllByRole("button", { name: /^Add / }).map((b) => b.textContent)).toEqual([
+      "Calories",
+      "Active calories",
+      "Light zone calories",
+      "Moderate zone calories",
+      "Vigorous zone calories",
+      "Peak zone calories",
+      "Calories eaten",
+    ])
     fireEvent.change(search, { target: { value: "nutrition" } })
     expect(screen.getAllByRole("button", { name: /^Add / })).toHaveLength(5)
     fireEvent.change(search, { target: { value: "zzz" } })

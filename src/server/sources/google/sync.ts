@@ -15,7 +15,7 @@ import { and, eq, getTableColumns, getTableName, gte, inArray, lt, sql } from "d
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { getConfig } from "../../config";
 import { type Db, getDb, row } from "../../db";
-import { dailyMetrics, dailyValues, exercises, healthRecords, hrDays, intradayDirty, oauthTokens, sleepSegments, sleepSessions, stepsDays, syncState } from "../../db/schema";
+import { dailyMetrics, dailyValues, exercises, healthRecords, hrDays, intradayBiometrics, intradayDirty, oauthTokens, sleepSegments, sleepSessions, stepsDays, syncState } from "../../db/schema";
 import { LOG_DAYS } from "@/lib/log";
 import { importEntries, pruneEntries } from "../../log";
 import { getProfile } from "../../profile";
@@ -25,20 +25,28 @@ import { DATA_TYPES, type DataTypeId } from "./catalogue";
 import { addDays, localDay, localMidnight } from "../../time";
 import { type ClientDeps, createGoogleClient, localWindows, pruneRawPayloads, type TimeWindow } from "./client";
 import {
+  type BiometricDay,
   DAILY_TYPES,
   type DailyRow,
   EXTRA_TYPES,
   type ExtraType,
+  mapActivityLevel,
+  mapBasalEnergy,
   mapDaily,
   mapExercises,
   mapExtra,
   mapHeartRate,
   mapHeight,
+  mapHrvIntraday,
   mapLogEntries,
   mapRecords,
+  mapRespSleepSummary,
   mapRollup,
   mapSleep,
+  mapSpo2Intraday,
   mapStepsMinutes,
+  mapSwimLengths,
+  mapZoneCalories,
   type ReadableLogType,
   type RollupType,
   type SegmentRow,
@@ -46,6 +54,11 @@ import {
 import { GoogleError } from "./oauth";
 
 export const BACKFILL_DAYS = 180;
+/** Full history walk-back stops after this many consecutive empty days (or MAX_BACKFILL_DAYS total depth). */
+export const EMPTY_STREAK_DAYS = 365;
+export const MAX_BACKFILL_DAYS = 1825;
+/** Per-run chunk budget for backward heart-rate history walk so live syncs stay responsive. */
+const HR_HISTORY_BUDGET_DAYS = 120;
 /** The sync_state row for the paired-device check; its lastError holds NO_PAIRED_DEVICE while the account has none. */
 export const DEVICES_KEY = "paired-devices";
 export const NO_DEVICE_ERROR = `[google] ${DEVICES_KEY}: NO_PAIRED_DEVICE`;
@@ -62,16 +75,25 @@ const INTRADAY_OVERLAP_S = 3600;
 /** The live heart-rate pull re-fetches from the newest stored sample minus this. */
 export const LIVE_OVERLAP_S = 600;
 
+type BiometricKind = "hrv_intraday" | "spo2_intraday" | "resp_sleep_summary" | "activity_level" | "swim_lengths" | "basal_energy";
+
 type Job =
   | { key: string; kind: "daily"; type: (typeof DAILY_TYPES)[number] }
   | { key: string; kind: "rollup"; type: RollupType }
   | { key: string; kind: "extra"; type: ExtraType }
+  | { key: string; kind: "biometric"; bio: BiometricKind; type: DataTypeId }
   | { key: string; kind: "records"; type: "electrocardiogram" | "irregular-rhythm-notification" }
   | { key: string; kind: "sleep" | "exercise" | "hr" | "steps" | "height"; type: DataTypeId };
 
 /** Shown-only extras (src/lib/extraMetrics.ts). heart-rate's roll-up gets its own key: "heart-rate" is the sample list. */
 export const EXTRA_JOBS: Job[] = [
   ...EXTRA_TYPES.map((type) => ({ key: type === "heart-rate" ? "heart-rate-daily" : type, kind: "extra" as const, type })),
+  { key: "heart-rate-variability", kind: "biometric", bio: "hrv_intraday", type: "heart-rate-variability" },
+  { key: "oxygen-saturation", kind: "biometric", bio: "spo2_intraday", type: "oxygen-saturation" },
+  { key: "respiratory-rate-sleep-summary", kind: "biometric", bio: "resp_sleep_summary", type: "respiratory-rate-sleep-summary" },
+  { key: "activity-level", kind: "biometric", bio: "activity_level", type: "activity-level" },
+  { key: "swim-lengths-list", kind: "biometric", bio: "swim_lengths", type: "swim-lengths-data" },
+  { key: "basal-energy-burned", kind: "biometric", bio: "basal_energy", type: "basal-energy-burned" },
   { key: "electrocardiogram", kind: "records", type: "electrocardiogram" },
   { key: "irregular-rhythm-notification", kind: "records", type: "irregular-rhythm-notification" },
   { key: "height", kind: "height", type: "height" },
@@ -100,10 +122,10 @@ const JOBS: Job[] = [
   ...EXTRA_JOBS,
 ];
 
-export type SyncDeps = Omit<ClientDeps, "userId"> & { log?: Pick<Console, "error"> };
+export type SyncDeps = Omit<ClientDeps, "userId"> & { log?: Pick<Console, "error">; fullHistory?: boolean };
 
 export function createGoogleSource(deps: SyncDeps): Source {
-  const { db, timeZone: tz, now = Date.now, log = console } = deps;
+  const { db, timeZone: tz, now = Date.now, log = console, fullHistory = false } = deps;
   const nowS = () => Math.floor(now() / 1000);
 
   return {
@@ -142,9 +164,69 @@ export function createGoogleSource(deps: SyncDeps): Source {
           log.error(err instanceof GoogleError ? safe : `[sync] ${job.key} failed: ${(err as Error)?.stack ?? err}`);
         }
       }
+      if (fullHistory) {
+        // Walk backwards beyond 180d once forward sync is done. Stops after EMPTY_STREAK_DAYS consecutive empty days or MAX_BACKFILL_DAYS.
+        for (const job of JOBS) {
+          if (job.kind === "height" || job.kind === "records") continue;
+          try {
+            await syncHistory(job);
+          } catch (err) {
+            const safe = err instanceof GoogleError ? err.message : `[sync] ${job.key}:history: internal error`;
+            await setState(db, `${job.key}:history`, { lastAttemptAt: nowS(), lastError: safe });
+            log.error(err instanceof GoogleError ? safe : `[sync] ${job.key}:history failed: ${(err as Error)?.stack ?? err}`);
+          }
+        }
+      }
       await importLog();
-      await pruneRawPayloads(db, userId, nowS()); // every run, so the archive stays bounded (client.ts)
+      await pruneRawPayloads(db, userId, nowS()); // no-op by default (permanent archive unless RAW_RETENTION_DAYS > 0)
       return { changed: run.changed };
+
+      async function syncHistory(job: Job) {
+        const key = `${job.key}:history`;
+        const [st] = await db.select().from(syncState).where(and(eq(syncState.userId, userId), eq(syncState.type, key)));
+        const maxOlder = MAX_BACKFILL_DAYS - BACKFILL_DAYS;
+        if (st && (st.backfillDaysDone ?? 0) >= (st.backfillDaysTotal ?? maxOlder)) return;
+
+        const today = localDay(nowS(), tz);
+        const initialCursor = localMidnight(addDays(today, 1 - BACKFILL_DAYS), tz);
+        const floorTs = localMidnight(addDays(today, 1 - MAX_BACKFILL_DAYS), tz);
+        let cursor = st?.syncedThrough ?? initialCursor;
+        let done = st?.backfillDaysDone ?? 0;
+        let emptyStreak = st?.lastSuccessAt ?? 0; // tracks consecutive empty days without an extra schema column
+        const stepDays = job.kind === "hr" ? 1 : DATA_TYPES[job.type].maxDays;
+        let budget = job.kind === "hr" ? HR_HISTORY_BUDGET_DAYS : maxOlder;
+
+        await setState(db, key, { lastAttemptAt: nowS(), backfillDaysTotal: maxOlder });
+        while (cursor > floorTs && budget > 0 && emptyStreak < EMPTY_STREAK_DAYS) {
+          const endDay = localDay(cursor, tz);
+          const startDay = addDays(endDay, -stepDays);
+          const start = Math.max(floorTs, localMidnight(startDay, tz));
+          const win = { start, end: cursor };
+          const spanDays = daysIn(win, tz);
+          const hr = job.kind === "hr" ? await heartRate(client, win) : null;
+          const points =
+            hr !== null
+              ? []
+              : job.kind === "rollup" || job.kind === "extra"
+                ? await client.dailyRollUp(job.type, localDay(win.start, tz), dayAfter(win.end, tz))
+                : await client.list(job.type, win.start, win.end);
+          const hasData = hr !== null ? hr.size > 0 : points.length > 0;
+          emptyStreak = hasData ? 0 : emptyStreak + spanDays;
+          done = Math.min(maxOlder, done + spanDays);
+          budget -= spanDays;
+          cursor = start;
+          await db.transaction(async (tx) => {
+            if (hasData && (await (hr !== null ? w.writeHr(tx, hr, win) : w.write(tx, job, points, win)))) run.changed = true;
+            await setState(tx, key, {
+              syncedThrough: cursor,
+              backfillDaysDone: emptyStreak >= EMPTY_STREAK_DAYS || cursor <= floorTs ? maxOlder : done,
+              backfillDaysTotal: maxOlder,
+              lastSuccessAt: emptyStreak,
+              lastError: null,
+            });
+          });
+        }
+      }
 
       /**
        * Every run re-reads Journal › Log's window for each readable type, so an entry logged, edited or deleted in
@@ -257,7 +339,7 @@ async function sourceFor(userId: number) {
   if (!google) return null;
   const db = getDb();
   const timeZone = (await getProfile(db, userId))?.timeZone ?? "UTC";
-  return createGoogleSource({ db, google, timeZone });
+  return createGoogleSource({ db, google, timeZone, fullHistory: true });
 }
 
 const minute = (s: number) => Math.floor(s / 60) * 60;
@@ -375,7 +457,13 @@ function writer(tz: string, userId: number) {
       // Extras and records feed no score, so they never set `changed` (no recompute for them).
       case "extra":
         await upsert(db, dailyValues, ["day", "key"], userId, mapExtra(job.type, points));
+        if (job.type === "calories-in-heart-rate-zone") await upsertBiometrics(db, mapZoneCalories(points));
         break;
+      case "biometric": {
+        const mapped = mapBiometric(job.bio, points, tz);
+        await upsertBiometrics(db, mapped);
+        break;
+      }
       case "records":
         await upsert(db, healthRecords, ["id"], userId, mapRecords(job.type, points, tz));
         break;
@@ -417,6 +505,12 @@ function writer(tz: string, userId: number) {
     return changed || dirty.size > 0;
   }
 
+  /** Upserts intraday/summary biometrics per (userId, day, type). */
+  async function upsertBiometrics(db: Db, rows: BiometricDay[]) {
+    if (!rows.length) return;
+    await upsert(db, intradayBiometrics, ["day", "type"], userId, rows.map((r) => ({ day: r.day, type: r.type, data: r.data })));
+  }
+
   /** Merges a window's band heart rate into hr_days and marks the changed days dirty. True when anything changed. */
   async function writeHr(db: Db, hr: Map<number, number>, win: TimeWindow): Promise<boolean> {
     // ponytail: only when the window has band HR, so an empty or unreadable answer never wipes a day;
@@ -438,4 +532,21 @@ function writer(tz: string, userId: number) {
   }
 
   return { write, writeHr, lastSample };
+}
+
+function mapBiometric(bio: BiometricKind, points: unknown[], tz: string): BiometricDay[] {
+  switch (bio) {
+    case "hrv_intraday":
+      return mapHrvIntraday(points, tz);
+    case "spo2_intraday":
+      return mapSpo2Intraday(points, tz);
+    case "resp_sleep_summary":
+      return mapRespSleepSummary(points, tz);
+    case "activity_level":
+      return mapActivityLevel(points, tz);
+    case "swim_lengths":
+      return mapSwimLengths(points, tz);
+    case "basal_energy":
+      return mapBasalEnergy(points, tz);
+  }
 }
