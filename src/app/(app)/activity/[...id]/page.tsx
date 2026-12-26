@@ -25,11 +25,12 @@ import { WorkoutBanner } from "./WorkoutBanner"
 
 export const metadata = { title: "Activity", description: "Activity strain, heart rate, zones and recovery after the workout." }
 
-/** Activity `/activity/[id]` (spec §7.4). No date switcher; back falls back to that day's Strain. */
-export default async function ActivityPage({ params }: PageProps<"/activity/[id]">) {
+/** Activity `/activity/[...id]` (spec §7.4). Accepts both encoded `%2F` and decoded slash Google resource IDs. */
+export default async function ActivityPage({ params }: PageProps<"/activity/[...id]">) {
   const { id } = await params
   const ctx = await userCtx()
-  const [vm, coach] = await Promise.all([getActivity(decodeURIComponent(id), ctx), coachReady(ctx.db, ctx.userId)])
+  const rawId = id.map(decodeURIComponent).join("/")
+  const [vm, coach] = await Promise.all([getActivity(rawId, ctx), coachReady(ctx.db, ctx.userId)])
   if (!vm) notFound()
   const { timeZone, profile } = ctx
   const today = todayOf(ctx)

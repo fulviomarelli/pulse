@@ -159,19 +159,26 @@ export async function handleGetActivityEnhanced(rawArgs: unknown, ctx: QueryCtx)
   const [ex] = await ctx.db.select().from(exercises).where(and(eq(exercises.userId, ctx.userId), eq(exercises.id, id)));
   if (!ex) return { workout: null, reason: "no_data" as const };
 
-  const [a, ovRows, telRows, hrSamples, postHr, dayExs, dayRows] = await Promise.all([
+  const [a, ovRows, telRows, hrSamples, postHr, dayExs, dayOvRows, dayRows] = await Promise.all([
     getActivity(id, ctx),
     ctx.db.select().from(activityOverrides).where(and(eq(activityOverrides.userId, ctx.userId), eq(activityOverrides.activityId, id))),
     ctx.db.select().from(exerciseTelemetry).where(and(eq(exerciseTelemetry.userId, ctx.userId), eq(exerciseTelemetry.exerciseId, id))),
     readHr(ctx.db, ctx.userId, ex.startTs, ex.endTs),
     readHr(ctx.db, ctx.userId, ex.endTs, ex.endTs + 900),
     ctx.db.select({ id: exercises.id, startTs: exercises.startTs, endTs: exercises.endTs }).from(exercises).where(and(eq(exercises.userId, ctx.userId), eq(exercises.day, ex.day))),
+    ctx.db.select({ activityId: activityOverrides.activityId, hidden: activityOverrides.hidden, mergedInto: activityOverrides.mergedInto }).from(activityOverrides).where(eq(activityOverrides.userId, ctx.userId)),
     loadDays(ctx, addDays(ex.day, -30), ex.day),
   ]);
 
   const ov = ovRows[0] ?? null;
   const tel = telRows[0] ?? null;
-  const hasDup = dayExs.some((o) => o.id !== ex.id && overlapRatio(ex.startTs, ex.endTs, o.startTs, o.endTs) >= 0.6);
+  const dayOvMap = new Map(dayOvRows.map((r) => [r.activityId, r]));
+  const hasDup = dayExs.some((o) => {
+    if (o.id === ex.id) return false;
+    const oOv = dayOvMap.get(o.id);
+    if (oOv?.hidden || oOv?.mergedInto) return false;
+    return overlapRatio(ex.startTs, ex.endTs, o.startTs, o.endTs) >= 0.6;
+  });
   const durS = Math.max(1, ex.endTs - ex.startTs);
   const route = parseJsonGz<{ ts: number; lat: number; lng: number; altM?: number }[]>(tel?.routeGz ?? null);
   const hasGps = !!(route && route.length >= 2);

@@ -9,11 +9,12 @@ import { getNap } from "@/server/queries/sleep"
 
 export const metadata = { title: "Nap", description: "A nap's time asleep, stages and heart rate." }
 
-/** Nap `/sleep/nap/[id]`: the nap on its own, as `/sleep` shows the main sleep. Back falls back to that day's Sleep. */
-export default async function NapPage({ params }: PageProps<"/sleep/nap/[id]">) {
+/** Nap `/sleep/nap/[...id]`: accepts both encoded `%2F` and decoded slash Google resource IDs. */
+export default async function NapPage({ params }: PageProps<"/sleep/nap/[...id]">) {
   const { id } = await params
   const ctx = await userCtx()
-  const vm = await getNap(decodeURIComponent(id), ctx)
+  const rawId = id.map(decodeURIComponent).join("/")
+  const vm = await getNap(rawId, ctx)
   if (!vm) notFound()
   const { timeZone, profile } = ctx
 
