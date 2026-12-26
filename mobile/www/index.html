@@ -20,6 +20,14 @@
   button { min-height: 48px; padding: 0 24px; border: 0; border-radius: 999px; background: #00f19f; color: #101518; font: inherit; font-weight: 600; }
   button[disabled] { opacity: 0.6; }
   button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  .hc { width: min(340px, calc(100vw - 48px)); margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); display: grid; gap: 10px; text-align: left; }
+  .hc h2 { margin: 0; font-size: 16px; text-align: center; }
+  .hc-status { margin: 0; font-size: 13px; color: var(--muted); text-align: center; }
+  .hc-msg { min-height: 1.3em; font-size: 13px; color: var(--muted); }
+  .hc-msg.err { color: var(--error); }
+  .hc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hc-actions button { min-height: 44px; padding: 0 12px; font-size: 14px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -35,6 +43,19 @@
     <button id="connect" type="submit">Connect</button>
     <button id="cancel" class="quiet" type="button" hidden>Cancel</button>
   </form>
+  <section id="hc" class="hc" hidden>
+    <h2>Health Connect sync</h2>
+    <p id="hc-status" class="hc-status">Checking status…</p>
+    <label>API token
+      <input id="hc-token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="pulse_...">
+    </label>
+    <div id="hc-msg" class="hc-msg" role="status" aria-live="polite"></div>
+    <button id="hc-save" class="quiet" type="button">Save token</button>
+    <div class="hc-actions">
+      <button id="hc-perms" class="quiet" type="button">Grant permissions</button>
+      <button id="hc-sync" class="quiet" type="button">Sync now</button>
+    </div>
+  </section>
 </main>
 <script>
   // Only a server origin is kept: Pulse is served from the root of its host.
@@ -62,12 +83,101 @@
   }
 
   const server = Capacitor.Plugins.PulseServer;
+  const hc = Capacitor.Plugins.HealthConnectSync;
   const form = document.getElementById("form");
   const input = document.getElementById("url");
   const error = document.getElementById("error");
   const connect = document.getElementById("connect");
   const cancel = document.getElementById("cancel");
+  const hcSection = document.getElementById("hc");
+  const hcStatus = document.getElementById("hc-status");
+  const hcToken = document.getElementById("hc-token");
+  const hcMsg = document.getElementById("hc-msg");
+  const hcSave = document.getElementById("hc-save");
+  const hcPerms = document.getElementById("hc-perms");
+  const hcSync = document.getElementById("hc-sync");
   let current = null;
+
+  function setHcMsg(text, isError) {
+    hcMsg.textContent = text || "";
+    hcMsg.classList.toggle("err", Boolean(isError));
+  }
+
+  async function refreshHcStatus() {
+    if (!hc) return;
+    try {
+      const s = await hc.getStatus();
+      if (!s.available) {
+        hcStatus.textContent = "Health Connect is not available on this device.";
+        return;
+      }
+      const tokenPart = s.configured ? "Token saved" : "No token saved";
+      const syncPart = s.lastSyncMs > 0 ? `last sync ${new Date(s.lastSyncMs).toLocaleString()}` : "not synced yet";
+      hcStatus.textContent = `${tokenPart} · ${syncPart}`;
+    } catch {
+      hcStatus.textContent = "Unable to read Health Connect status.";
+    }
+  }
+
+  if (hc) {
+    hcSection.hidden = false;
+    refreshHcStatus();
+    hcToken.addEventListener("input", () => setHcMsg(""));
+
+    hcSave.addEventListener("click", async () => {
+      const serverResult = normalize(input.value || current || "");
+      if (serverResult.error) {
+        setHcMsg(serverResult.error, true);
+        return;
+      }
+      const apiToken = hcToken.value.trim();
+      if (!apiToken) {
+        setHcMsg("Paste the pulse_... token from Settings.", true);
+        return;
+      }
+      hcSave.disabled = true;
+      try {
+        await hc.configure({ serverUrl: serverResult.value, apiToken });
+        input.value = serverResult.value;
+        hcToken.value = "";
+        setHcMsg("Token saved. Background sync scheduled.");
+        await refreshHcStatus();
+      } catch (e) {
+        setHcMsg(e?.message || "Could not save token.", true);
+      } finally {
+        hcSave.disabled = false;
+      }
+    });
+
+    hcPerms.addEventListener("click", async () => {
+      hcPerms.disabled = true;
+      setHcMsg("");
+      try {
+        const res = await hc.requestPermissions();
+        setHcMsg(res.granted ? `All ${res.count} permissions granted.` : `Granted ${res.count} permissions.`, !res.granted);
+      } catch (e) {
+        setHcMsg(e?.message || "Permission request failed.", true);
+      } finally {
+        hcPerms.disabled = false;
+      }
+    });
+
+    hcSync.addEventListener("click", async () => {
+      hcSync.disabled = true;
+      hcSync.textContent = "Syncing…";
+      setHcMsg("");
+      try {
+        const res = await hc.syncNow({ lookbackDays: 180 });
+        setHcMsg(res.ok ? "Synced successfully." : "Sync failed. Check server URL, token, and permissions.", !res.ok);
+        await refreshHcStatus();
+      } catch (e) {
+        setHcMsg(e?.message || "Sync failed.", true);
+      } finally {
+        hcSync.disabled = false;
+        hcSync.textContent = "Sync now";
+      }
+    });
+  }
 
   server.get().then(({ url }) => {
     current = url ?? null;
@@ -95,6 +205,14 @@
     if (!ok) {
       error.textContent = "Couldn’t reach that server. Check the address and your connection.";
       return;
+    }
+    const pendingToken = hcToken ? hcToken.value.trim() : "";
+    if (hc && pendingToken) {
+      try {
+        await hc.configure({ serverUrl: result.value, apiToken: pendingToken });
+      } catch {
+        // Keep navigation working even if optional plugin configuration fails.
+      }
     }
     server.set({ url: result.value });
   });

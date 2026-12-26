@@ -87,8 +87,12 @@ class HealthConnectSyncPlugin : Plugin() {
     fun syncNow(call: PluginCall) {
         val lookback = call.getInt("lookbackDays", 180) ?: 180
         scope.launch {
-            val ok = HealthConnectSyncWorker.syncOnce(context, lookback.toLong())
-            call.resolve(JSObject().put("ok", ok))
+            try {
+                val ok = HealthConnectSyncWorker.syncOnce(context, lookback.toLong())
+                call.resolve(JSObject().put("ok", ok))
+            } catch (e: Exception) {
+                call.reject(e.message ?: e.javaClass.simpleName)
+            }
         }
     }
 
