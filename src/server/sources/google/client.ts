@@ -118,20 +118,22 @@ export function parsePairedDevices(body: string): DeviceCheck {
 }
 
 /**
- * Raw pages are evidence for schema drift and the input for re-mapping recent data, not a backup:
- * 7 days covers the 3-day re-fetch overlap and a recent mapper fix, and bounds the table at a week of fetches
- * (at 30 it was half the database). Autovacuum reclaims the space for later inserts.
+ * Raw payload retention is disabled by default so every Google page (including intraday heart-rate and steps)
+ * is preserved gzipped in `raw_payloads` as a permanent archive. Set `RAW_RETENTION_DAYS` > 0 to re-enable pruning.
  */
 export const RAW_RETENTION_DAYS = 7;
 
-/** Intraday types are not archived: a day of heart rate is ~8 pages, the bulk of the archive, and their samples are kept as-is. */
-const UNARCHIVED = new Set<string>(["heart-rate", "steps"]);
+/** Archive every fetched type gzipped (including dense intraday heart-rate and steps pages). */
+const UNARCHIVED = new Set<string>();
 
-/** Deletes the user's archived pages fetched more than RAW_RETENTION_DAYS before `nowS` (unix seconds). Returns the count. */
-export async function pruneRawPayloads(db: Db, userId: number, nowS: number): Promise<number> {
+/** Deletes the user's archived pages older than `retentionDays` (defaults to env `RAW_RETENTION_DAYS`, disabled when unset/<=0). */
+export async function pruneRawPayloads(db: Db, userId: number, nowS: number, retentionDays?: number): Promise<number> {
+  const envDays = Number(process.env.RAW_RETENTION_DAYS ?? 0);
+  const days = retentionDays ?? (Number.isFinite(envDays) && envDays > 0 ? envDays : 0);
+  if (days <= 0) return 0;
   const gone = await db
     .delete(rawPayloads)
-    .where(and(eq(rawPayloads.userId, userId), lt(rawPayloads.fetchedAt, nowS - RAW_RETENTION_DAYS * 86_400)))
+    .where(and(eq(rawPayloads.userId, userId), lt(rawPayloads.fetchedAt, nowS - days * 86_400)))
     .returning({ id: rawPayloads.id });
   return gone.length;
 }

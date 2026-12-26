@@ -30,7 +30,14 @@ export type PipelineOptions = {
   /** Whose data: every read and write is scoped to this user. */
   userId: number;
   timeZone: string;
-  profile: { birthDate: string; sex: "male" | "female"; maxHr: number; heightCm?: number | null };
+  profile: {
+    birthDate: string;
+    sex: "male" | "female";
+    maxHr: number;
+    heightCm?: number | null;
+    excludeTaggedDays?: boolean;
+    customHrZones?: number[] | null;
+  };
 };
 
 export type BaselineSummary = { mean: number; sd: number; status: BaselineState["status"]; nValid: number } | null;

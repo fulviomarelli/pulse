@@ -41,6 +41,15 @@ export function zones(restingHR: number, maxHR: number): HrZoneSet {
   };
 }
 
+/** Custom five zones from explicit strictly-increasing bpm lower bounds `[z1, z2, z3, z4, z5]`. */
+export function customZones(lowerBounds: readonly number[], restingHR: number, maxHR: number): HrZoneSet {
+  return {
+    zones: lowerBounds.map((l, i) => ({ number: i + 1, lower: l, upper: i < lowerBounds.length - 1 ? lowerBounds[i + 1] : Math.max(maxHR, l) })),
+    maxHR,
+    restingHR,
+  };
+}
+
 /** Zone 1..5 for a bpm, or 0 below zone 1. The top zone is open-ended. */
 export function zoneNumber(set: HrZoneSet, bpm: number): number {
   for (let i = set.zones.length - 1; i >= 0; i--) if (bpm >= set.zones[i].lower) return set.zones[i].number;

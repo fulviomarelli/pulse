@@ -10,6 +10,7 @@ import { SectionShell } from "@/components/shells/SectionShell"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { KeyStatRow } from "@/components/metrics/KeyStatRow"
 import { Card } from "@/components/ui/card"
+import { BloodPressureCard } from "./BloodPressureCard"
 import { HeartRhythm } from "./HeartRhythm"
 import { VitalTiles } from "./VitalTiles"
 import { pageDay, type SearchParams } from "../../_lib/day"
@@ -113,13 +114,20 @@ export default async function MonitorPage({ searchParams }: PageProps<"/health/m
         </SectionShell>
       }
       footer={
-        <div className="grid grid-cols-1 items-start gap-8 xl:grid-cols-2 xl:gap-6">
-          <SectionShell variant="section" title="Heart rhythm">
-            <HeartRhythm rhythm={vm.heartRhythm} />
-          </SectionShell>
-          <SectionShell variant="section" title="Measurements">
-            <Measurements rows={vm.measurements} at={(href) => dayHref(href, d, today)} />
-          </SectionShell>
+        <div className="space-y-8">
+          {vm.bloodPressure && (
+            <SectionShell variant="section" title="Blood pressure">
+              <BloodPressureCard data={vm.bloodPressure} />
+            </SectionShell>
+          )}
+          <div className="grid grid-cols-1 items-start gap-8 xl:grid-cols-2 xl:gap-6">
+            <SectionShell variant="section" title="Heart rhythm">
+              <HeartRhythm rhythm={vm.heartRhythm} />
+            </SectionShell>
+            <SectionShell variant="section" title="Measurements">
+              <Measurements rows={vm.measurements} at={(href) => dayHref(href, d, today)} />
+            </SectionShell>
+          </div>
         </div>
       }
     />

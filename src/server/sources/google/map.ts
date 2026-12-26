@@ -4,6 +4,7 @@
 //
 // int64 fields arrive as JSON strings, and proto3 omits zero, false and empty fields, so every
 // read goes through num/str and treats "absent" as "unknown", never as zero.
+import { gzipSync } from "node:zlib";
 import type { dailyMetrics, exercises, sleepSessions } from "../../db/schema";
 import type { DataTypeId } from "./catalogue";
 import type { ExtraKey } from "@/lib/extraMetrics";
@@ -60,6 +61,8 @@ const DAILY = {
     // The average is what Recovery's baseline uses; the deep-sleep RMSSD is stored beside it, never mixed in.
     hrvMs: num(o.averageHeartRateVariabilityMilliseconds),
     hrvDeepMs: num(o.deepSleepRootMeanSquareOfSuccessiveDifferencesMilliseconds),
+    hrvEntropy: num(o.entropy),
+    nonRemHrBpm: num(o.nonRemHeartRateBeatsPerMinute),
   }),
   "daily-resting-heart-rate": (o: Obj): DailyValues => ({
     rhrBpm: num(o.beatsPerMinute),
@@ -73,8 +76,14 @@ const DAILY = {
     tempSdC: num(o.relativeNightlyStddev30dCelsius),
   }),
   "daily-heart-rate-zones": (o: Obj): DailyValues => ({ hrZones: hrZones(o.heartRateZones) }),
-  "daily-oxygen-saturation": (o: Obj): DailyValues => ({ spo2Pct: num(o.averagePercentage) }),
+  "daily-oxygen-saturation": (o: Obj): DailyValues => ({
+    spo2Pct: num(o.averagePercentage),
+    spo2LowPct: num(o.lowerBoundPercentage),
+    spo2HighPct: num(o.upperBoundPercentage),
+    spo2SdPct: num(o.standardDeviationPercentage),
+  }),
   "daily-vo2-max": (o: Obj): DailyValues => ({ vo2maxDaily: num(o.vo2Max) }),
+  "vo2-max": (o: Obj): DailyValues => ({ vo2maxGeneric: num(o.vo2Max) }),
   // Sample types: the latest reading of the local day.
   "run-vo2-max": (o: Obj): DailyValues => ({ vo2maxRun: num(o.runVo2Max) }),
   weight: (o: Obj): DailyValues => ({ weightKg: per(num(o.weightGrams), 1000) }),
@@ -268,6 +277,7 @@ export function mapSleep(points: unknown[], tz: string): { sessions: SessionRow[
         deepMin: minutesIn("DEEP"),
         lightMin: minutesIn("LIGHT"),
         remMin: minutesIn("REM"),
+        shortAwakenings: mapShortAwakenings(o.shortAwakenings),
         source: platform(p) ?? "google",
       },
     });
@@ -300,6 +310,18 @@ export function mapSleep(points: unknown[], tz: string): { sessions: SessionRow[
   return { sessions: [...sessions.values()].map((s) => s.row), segments: [...segments.values()].flat() };
 }
 
+function mapShortAwakenings(v: unknown): { startTs: number; endTs: number; type: string }[] | null {
+  const items = list(v)
+    .map((x) => {
+      const startTs = secs(at(x, "startTime"));
+      const endTs = secs(at(x, "endTime"));
+      if (startTs === null || endTs === null || endTs <= startTs) return null;
+      return { startTs, endTs, type: str(at(x, "type")) ?? "UNKNOWN" };
+    })
+    .filter((x): x is { startTs: number; endTs: number; type: string } => x !== null);
+  return items.length ? items : null;
+}
+
 /** Exercises on their local start day. */
 export function mapExercises(points: unknown[], tz: string): ExerciseRow[] {
   const out = new Map<string, ExerciseRow>();
@@ -309,6 +331,17 @@ export function mapExercises(points: unknown[], tz: string): ExerciseRow[] {
     const end = secs(at(o, "interval.endTime"));
     if (!isObj(o) || start === null || end === null || end < start) continue;
     const id = pointId(p, "exercise", start);
+    const zd = at(o, "metricsSummary.heartRateZoneDurations");
+    const zoneDurations: Record<string, number> = {};
+    if (isObj(zd)) {
+      for (const [k, raw] of Object.entries(zd)) {
+        const s = durationS(raw);
+        if (s !== null) zoneDurations[k] = s;
+      }
+    }
+    const splits = list(o.splits);
+    const events = list(o.exerciseEvents);
+    const activeDur = durationS(o.activeDuration);
     out.set(id, {
       id,
       day: localDay(start, tz),
@@ -318,6 +351,13 @@ export function mapExercises(points: unknown[], tz: string): ExerciseRow[] {
       name: str(o.displayName),
       calories: num(at(o, "metricsSummary.caloriesKcal")),
       distanceM: per(num(at(o, "metricsSummary.distanceMillimeters")), 1000),
+      activeDurationS: activeDur === null ? null : Math.round(activeDur),
+      avgHrBpm: num(at(o, "metricsSummary.averageHeartRateBeatsPerMinute")),
+      steps: int(at(o, "metricsSummary.steps")),
+      azm: int(at(o, "metricsSummary.activeZoneMinutes")),
+      zoneDurations: Object.keys(zoneDurations).length ? zoneDurations : null,
+      splits: splits.length ? splits : null,
+      events: events.length ? events : null,
       source: platform(p) ?? "google",
     });
   }
@@ -343,7 +383,21 @@ const EXTRA = {
   },
   "active-energy-burned": (o: Obj) => ({ active_calories: num(o.kcalSum) }),
   "sedentary-period": (o: Obj) => ({ sedentary_minutes: per(durationS(o.durationSum), 60) }),
-  "heart-rate": (o: Obj) => ({ avg_hr: num(o.beatsPerMinuteAvg) }),
+  "heart-rate": (o: Obj) => ({
+    avg_hr: num(o.beatsPerMinuteAvg),
+    min_hr: num(o.beatsPerMinuteMin),
+    max_hr: num(o.beatsPerMinuteMax),
+  }),
+  "calories-in-heart-rate-zone": (o: Obj) => {
+    const zones = list(o.caloriesInHeartRateZones);
+    const kcal = (zone: string) => num(at(zones.find((z) => at(z, "heartRateZone") === zone), "kcal"));
+    return {
+      zone_kcal_light: kcal("LIGHT"),
+      zone_kcal_moderate: kcal("MODERATE"),
+      zone_kcal_vigorous: kcal("VIGOROUS"),
+      zone_kcal_peak: kcal("PEAK"),
+    };
+  },
   "hydration-log": (o: Obj) => ({ water: num(at(o, "amountConsumed.millilitersSum")) }),
   "nutrition-log": (o: Obj) => ({
     calories_in: num(at(o, "energy.kcalSum")),
@@ -383,9 +437,9 @@ export function mapHeight(points: unknown[]): { ts: number; cm: number } | null 
   return best;
 }
 
-export type HealthRecord = { id: string; kind: "ecg" | "irn"; ts: number; day: string; data: Record<string, unknown> };
+export type HealthRecord = { id: string; kind: "ecg" | "irn"; ts: number; day: string; data: Record<string, unknown>; waveformGz?: Buffer | null };
 
-/** ECG readings and irregular rhythm notifications. The ECG waveform is never kept, only its result. */
+/** ECG readings and irregular rhythm notifications. Saves compressed ECG waveform samples when Google returns them. */
 export function mapRecords(type: "electrocardiogram" | "irregular-rhythm-notification", points: unknown[], tz: string): HealthRecord[] {
   const out: HealthRecord[] = [];
   for (const p of points) {
@@ -397,9 +451,141 @@ export function mapRecords(type: "electrocardiogram" | "irregular-rhythm-notific
       kind === "ecg"
         ? { result: str(o.resultClassification) ?? "RESULT_CLASSIFICATION_UNSPECIFIED", avgBpm: int(o.beatsPerMinuteAvg) }
         : { alertWindows: list(o.alertWindows).length, endTs: secs(at(o, "interval.endTime")) };
-    out.push({ id: pointId(p, kind, ts), kind, ts, day: localDay(ts, tz), data });
+    const waveform = kind === "ecg" ? (o.samples ?? o.voltageSamples ?? o.waveformSamples ?? o.waveform ?? o.readings) : undefined;
+    const waveformGz = Array.isArray(waveform) && waveform.length ? gzipSync(JSON.stringify(waveform)) : null;
+    out.push({ id: pointId(p, kind, ts), kind, ts, day: localDay(ts, tz), data, ...(kind === "ecg" && { waveformGz }) });
   }
   return out;
+}
+
+// --- Intraday biometrics (stored in intraday_biometrics per local day and type) ------------------
+
+export type BiometricType =
+  | "hrv_intraday"
+  | "spo2_intraday"
+  | "resp_sleep_summary"
+  | "zone_calories"
+  | "activity_level"
+  | "swim_lengths"
+  | "basal_energy";
+
+export type BiometricDay = { day: string; type: BiometricType; data: unknown[] };
+
+function groupByDay(type: BiometricType, items: { day: string; item: unknown }[]): BiometricDay[] {
+  const byDay = new Map<string, unknown[]>();
+  for (const { day, item } of items) {
+    const arr = byDay.get(day);
+    if (arr) arr.push(item);
+    else byDay.set(day, [item]);
+  }
+  return [...byDay.entries()].map(([day, data]) => ({ day, type, data }));
+}
+
+export function mapHrvIntraday(points: unknown[], tz: string): BiometricDay[] {
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "heartRateVariability");
+    const ts = secs(at(o, "sampleTime.physicalTime"));
+    const rmssd = num(at(o, "rootMeanSquareOfSuccessiveDifferencesMilliseconds"));
+    if (ts === null || rmssd === null) continue;
+    items.push({
+      day: localDay(ts, tz),
+      item: {
+        ts,
+        rmssd,
+        hf: num(at(o, "metadata.highFrequencyPower")),
+        lf: num(at(o, "metadata.lowFrequencyPower")),
+      },
+    });
+  }
+  return groupByDay("hrv_intraday", items);
+}
+
+export function mapSpo2Intraday(points: unknown[], tz: string): BiometricDay[] {
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "oxygenSaturation");
+    const ts = secs(at(o, "sampleTime.physicalTime"));
+    const pct = num(at(o, "percentage"));
+    if (ts === null || pct === null) continue;
+    items.push({ day: localDay(ts, tz), item: { ts, pct } });
+  }
+  return groupByDay("spo2_intraday", items);
+}
+
+export function mapRespSleepSummary(points: unknown[], tz: string): BiometricDay[] {
+  const stats = (s: unknown) =>
+    isObj(s)
+      ? { bpm: num(s.breathsPerMinute), snr: num(s.signalToNoise), sd: num(s.standardDeviation) }
+      : null;
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "respiratoryRateSleepSummary");
+    const ts = secs(at(o, "sampleTime.physicalTime"));
+    if (!isObj(o) || ts === null) continue;
+    items.push({
+      day: localDay(ts, tz),
+      item: {
+        ts,
+        full: stats(o.fullSleepStats),
+        deep: stats(o.deepSleepStats),
+        light: stats(o.lightSleepStats),
+        rem: stats(o.remSleepStats),
+      },
+    });
+  }
+  return groupByDay("resp_sleep_summary", items);
+}
+
+export function mapZoneCalories(points: unknown[]): BiometricDay[] {
+  const out: BiometricDay[] = [];
+  for (const p of points) {
+    const day = civil(at(p, "civilStartTime.date"));
+    const zones = list(at(p, "caloriesInHeartRateZone.caloriesInHeartRateZones"))
+      .map((z) => ({ zone: str(at(z, "heartRateZone")) ?? "UNKNOWN", kcal: num(at(z, "kcal")) }))
+      .filter((z) => z.kcal !== null);
+    if (day && zones.length) out.push({ day, type: "zone_calories", data: zones });
+  }
+  return out;
+}
+
+export function mapActivityLevel(points: unknown[], tz: string): BiometricDay[] {
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "activityLevel");
+    const startTs = secs(at(o, "interval.startTime"));
+    const endTs = secs(at(o, "interval.endTime"));
+    const level = str(at(o, "activityLevelType"));
+    if (startTs === null || endTs === null || !level) continue;
+    items.push({ day: localDay(startTs, tz), item: { startTs, endTs, level } });
+  }
+  return groupByDay("activity_level", items);
+}
+
+export function mapSwimLengths(points: unknown[], tz: string): BiometricDay[] {
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "swimLengthsData");
+    const startTs = secs(at(o, "interval.startTime"));
+    const endTs = secs(at(o, "interval.endTime"));
+    const strokes = int(at(o, "strokeCount"));
+    if (startTs === null || endTs === null || strokes === null) continue;
+    items.push({ day: localDay(startTs, tz), item: { startTs, endTs, strokes } });
+  }
+  return groupByDay("swim_lengths", items);
+}
+
+export function mapBasalEnergy(points: unknown[], tz: string): BiometricDay[] {
+  const items: { day: string; item: unknown }[] = [];
+  for (const p of points) {
+    const o = at(p, "basalEnergyBurned");
+    const startTs = secs(at(o, "interval.startTime"));
+    const endTs = secs(at(o, "interval.endTime"));
+    const kcal = num(at(o, "kcal"));
+    if (startTs === null || endTs === null || kcal === null) continue;
+    items.push({ day: localDay(startTs, tz), item: { startTs, endTs, kcal } });
+  }
+  return groupByDay("basal_energy", items);
 }
 
 // --- Logged entries -------------------------------------------------------------------------------

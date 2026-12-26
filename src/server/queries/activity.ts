@@ -1,8 +1,10 @@
+import { gunzipSync } from "node:zlib";
 import { and, eq } from "drizzle-orm";
+import { activityClass, aerobicTE, maxHrSplit, peakEpoc, primaryBenefit, sessionRecoveryHours, TE_LABEL_TEXT, teLabel } from "@/core/algorithms/trainingEffect";
 import { zoneShareRanges } from "@/core/algorithms/zoneTypical";
-import { exercises } from "../db/schema";
-import { readSamples } from "../samples";
-import { addDays } from "../time";
+import { exercises, exerciseTelemetry } from "../db/schema";
+import { readHr, readSamples } from "../samples";
+import { addDays, wholeYears } from "../time";
 import {
   ACTIVITY_NAME,
   activityKind,
@@ -29,10 +31,31 @@ import type { ActivityVM, KeyStat, ZoneRow } from "./types";
 export async function getActivity(id: string, ctx: QueryCtx): Promise<ActivityVM | null> {
   const x = exercises;
   const [e] = await ctx.db
-    .select({ id: x.id, day: x.day, startTs: x.startTs, endTs: x.endTs, type: x.type, name: x.name, calories: x.calories, distanceM: x.distanceM })
+    .select({
+      id: x.id,
+      day: x.day,
+      startTs: x.startTs,
+      endTs: x.endTs,
+      type: x.type,
+      name: x.name,
+      calories: x.calories,
+      distanceM: x.distanceM,
+      activeDurationS: x.activeDurationS,
+      avgHrBpm: x.avgHrBpm,
+      steps: x.steps,
+      azm: x.azm,
+      zoneDurations: x.zoneDurations,
+      splits: x.splits,
+      events: x.events,
+      hcSource: x.hcSource,
+    })
     .from(x)
     .where(and(eq(x.userId, ctx.userId), eq(x.id, id)));
   if (!e) return null;
+  const [tel] = await ctx.db
+    .select()
+    .from(exerciseTelemetry)
+    .where(and(eq(exerciseTelemetry.userId, ctx.userId), eq(exerciseTelemetry.exerciseId, id)));
   const kind = activityKind(e.type);
   // Steps inside the workout for the kinds that walk or run (activity-running-detail-top), and the same for earlier ones of that kind.
   const stepping = kind === "run" || kind === "walk";
@@ -78,6 +101,31 @@ export async function getActivity(id: string, ctx: QueryCtx): Promise<ActivityVM
   ];
   const ownSteps = stepping ? stepsIn(e) : 0;
 
+  // Compute Aerobic Training Effect (0–5) & estimated recovery time from workout HR samples.
+  let trainingEffect: ActivityVM["trainingEffect"] = null;
+  if (a && a.hrCount >= 10) {
+    const workoutHr = await readHr(ctx.db, ctx.userId, e.startTs, e.endTs);
+    if (workoutHr.length >= 10) {
+      const rhr = row?.metrics?.rhrBpm ?? row?.s1?.restingHr ?? 60;
+      const maxHr = row?.s1?.maxHr ?? ctx.profile.maxHr;
+      const vo2 = row?.fitness && row.fitness.reason === null ? row.fitness.vo2max : 42;
+      const age = wholeYears(ctx.profile.birthDate, e.day);
+      const bmi = row?.metrics?.weightKg && ctx.profile.heightCm ? row.metrics.weightKg / (ctx.profile.heightCm / 100) ** 2 : 23;
+      const weeklyHours = recent.filter((x) => x.day >= addDays(e.day, -6) && x.day <= e.day).reduce((s, x) => s + (x.endTs - x.startTs) / 3600, 0);
+      const epoc = peakEpoc(workoutHr, rhr, maxHr, vo2);
+      const ac = activityClass(vo2, age, bmi, ctx.profile.sex === "male", weeklyHours);
+      const te = aerobicTE(epoc, ac);
+      const benefit = primaryBenefit(te, maxHrSplit(workoutHr, maxHr));
+      trainingEffect = {
+        aerobicTe: te,
+        label: TE_LABEL_TEXT[teLabel(te)],
+        primaryBenefit: benefit,
+        recoveryHours: Math.round(sessionRecoveryHours(te)),
+        epoc: Math.round(epoc),
+      };
+    }
+  }
+
   const hrr60 = a?.hrr?.after1Minute;
   const hrr: ActivityVM["hrr"] =
     hrr60 == null
@@ -96,6 +144,8 @@ export async function getActivity(id: string, ctx: QueryCtx): Promise<ActivityVM
     steps: ownSteps > 0 ? { value: ownSteps, average: meanSd(same.map(stepsIn).filter((n) => n > 0)).mean } : null,
     // No source estimates muscular load yet: the split stays empty and its bar hidden (FEATURES.muscularLoad).
     split: null,
+    extended: buildExtended(e, tel),
+    trainingEffect,
     stats,
     insight: a && a.hrCount > 0 ? zoneInsight(a.zoneSeconds) : null,
     hr: hrChartOf(ctx, row, e.day, e.day === todayOf(ctx), series, recent.filter((y) => y.id === id), e.startTs - 600, e.endTs + 600),
@@ -125,4 +175,59 @@ function zoneInsight(seconds: number[]): string | null {
   if (min[2] >= 10) return `You spent ${min[2]} minutes in zone 3, steady aerobic work that builds your base.`;
   if (min[0] + min[1] >= 10) return `You spent ${min[0] + min[1]} minutes in zones 1 and 2, easy movement that helps you recover.`;
   return null;
+}
+
+function buildExtended(
+  e: {
+    activeDurationS: number | null;
+    avgHrBpm: number | null;
+    steps: number | null;
+    azm: number | null;
+    zoneDurations: Record<string, number> | null;
+    splits: unknown;
+    events: unknown;
+    hcSource: string | null;
+  },
+  tel: typeof exerciseTelemetry.$inferSelect | undefined,
+): ActivityVM["extended"] {
+  let routePoints: [number, number][] = [];
+  if (tel?.routeGz) {
+    try {
+      const parsed = JSON.parse(gunzipSync(tel.routeGz).toString()) as { lat: number; lng: number }[];
+      const step = Math.max(1, Math.ceil(parsed.length / 250));
+      routePoints = parsed.filter((_, i) => i % step === 0).map((p) => [p.lat, p.lng]);
+    } catch {
+      routePoints = [];
+    }
+  }
+  const splitsCount = Array.isArray(e.splits) ? e.splits.length : 0;
+  const eventsCount = Array.isArray(e.events) ? e.events.length : 0;
+  const lapsCount = Array.isArray(tel?.lapsJson) ? tel.lapsJson.length : 0;
+  const hasAny =
+    e.activeDurationS != null ||
+    e.avgHrBpm != null ||
+    e.steps != null ||
+    e.azm != null ||
+    e.zoneDurations != null ||
+    splitsCount > 0 ||
+    eventsCount > 0 ||
+    !!e.hcSource ||
+    !!tel;
+  if (!hasAny) return null;
+  return {
+    activeDurationS: e.activeDurationS,
+    avgHrBpm: e.avgHrBpm,
+    steps: e.steps,
+    azm: e.azm,
+    zoneDurations: e.zoneDurations,
+    splitsCount,
+    eventsCount,
+    hcSource: e.hcSource,
+    avgPowerW: tel?.avgPowerW ?? null,
+    maxPowerW: tel?.maxPowerW ?? null,
+    avgSpeedMps: tel?.avgSpeedMps ?? null,
+    avgCadence: tel?.avgCadence ?? null,
+    lapsCount,
+    routePoints,
+  };
 }

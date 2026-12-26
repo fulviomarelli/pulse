@@ -16,7 +16,18 @@ describe("profile", () => {
     const db = await freshDb();
     await saveProfile(db, USER, input);
     // Age 36 on 2026-10-02: 208 - 0.7 * 36 = 182.8
-    expect(await getProfile(db, USER, "2026-10-02")).toEqual({ birthDate: "1990-06-15", sex: "female", maxHr: 183, maxHrSource: "estimated", heightCm: 165, timeZone: "Asia/Kolkata", timeFormat: "24" });
+    expect(await getProfile(db, USER, "2026-10-02")).toEqual({
+      birthDate: "1990-06-15",
+      sex: "female",
+      maxHr: 183,
+      maxHrSource: "estimated",
+      heightCm: 165,
+      timeZone: "Asia/Kolkata",
+      timeFormat: "24",
+      bpGuideline: "esh",
+      excludeTaggedDays: true,
+      customHrZones: null,
+    });
     // Birthday not reached yet, age 35: 183.5
     expect((await getProfile(db, USER, "2026-06-14"))!.maxHr).toBe(184);
     await saveProfile(db, USER, { ...input, maxHr: 190 });

@@ -118,6 +118,7 @@ export function HeartRhythm({ rhythm }: { rhythm: HeartRhythmVM }) {
               <StatusChip tone={shown.tone}>{shown.label}</StatusChip>
             </div>
             <p className="text-[15px] leading-[22px] text-pretty text-foreground-secondary tabular-nums">{formatDay(shown.day, DAY.long)} at {shown.time}</p>
+            {shown.hasWaveform && <StatusChip tone="optimal">Waveform archived</StatusChip>}
             <p className="text-[15px] leading-[22px] text-pretty">{shown.explanation}</p>
             <p className={cn(CAPTION, "text-pretty")}>{RHYTHM_DISCLAIMER}</p>
           </div>

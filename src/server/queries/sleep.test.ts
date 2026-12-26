@@ -24,9 +24,9 @@ describe("getSleep", () => {
     const need = vm.hoursVsNeed.value!;
     expect(need.calibrating).toBe(false);
     expect(need.needMin).toBeCloseTo(need.parts.baselineMin + need.parts.strainMin + need.parts.debtMin - need.parts.napMin, 6);
-    expect(vm.summary.map((s) => s.label)).toEqual(["Hours vs. needed", "Sleep consistency", "Sleep efficiency"]);
-    expect(vm.summary.map((s) => s.href)).toEqual(["/trend/hours_need", "/trend/consistency", "/trend/efficiency"]);
-    expect(vm.summary.every((s) => s.status)).toBe(true);
+    expect(vm.summary.map((s) => s.label)).toEqual(["Hours vs. needed", "Sleep consistency", "Sleep efficiency", "High sleep stress"]);
+    expect(vm.summary.map((s) => s.href)).toEqual(["/trend/hours_need", "/trend/consistency", "/trend/efficiency", "/trend/sleep_stress"]);
+    expect(vm.summary.slice(0, 3).every((s) => s.status)).toBe(true);
     const consistency = vm.summary[1].metric.value!;
     expect(consistency).toBeGreaterThan(50);
     expect(consistency).toBeLessThanOrEqual(100);
@@ -45,7 +45,8 @@ describe("getSleep", () => {
       expect(w.at).toBeGreaterThan(0);
       expect(w.at + w.width).toBeLessThanOrEqual(1);
     }
-    expect(vm.sleepStress.value).toBeNull();
+    expect(vm.sleepStress.value).not.toBeNull();
+    expect(vm.sleepStress.value!.minutes.low + vm.sleepStress.value!.minutes.medium + vm.sleepStress.value!.minutes.high).toBeGreaterThan(0);
   });
 
   it("consistency draws five nights against the usual times", async () => {

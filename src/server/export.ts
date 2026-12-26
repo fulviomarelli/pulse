@@ -2,7 +2,7 @@
 // oauth_tokens or anything account-level: the files only read the user's own rows of the tables below.
 import { asc, eq } from "drizzle-orm";
 import { rows as query, sql } from "./db";
-import { journalNotes, journalTags } from "./db/schema";
+import { bloodPressureReadings, bodyCompositionReadings, journalNotes, journalTags } from "./db/schema";
 import { firstDay, loadDays, type QueryCtx, todayOf } from "./queries/common";
 import { TREND_METRICS } from "./queries/trends";
 
@@ -39,6 +39,32 @@ export async function journalTable(ctx: QueryCtx): Promise<Table> {
       where e.user_id = ${ctx.userId} order by e.day, e.tag`,
   );
   return { columns: ["day", "behaviour", "label", "answer", "follow_up"], rows: rows.map((r) => [r.day, r.tag, r.label, r.value, r.detail]) };
+}
+
+/** All blood pressure readings for the signed-in user (multiple per day preserved). */
+export async function bloodPressureTable(ctx: QueryCtx): Promise<Table> {
+  const rows = await ctx.db
+    .select()
+    .from(bloodPressureReadings)
+    .where(eq(bloodPressureReadings.userId, ctx.userId))
+    .orderBy(asc(bloodPressureReadings.measuredAt));
+  return {
+    columns: ["measured_at", "day", "systolic_mmhg", "diastolic_mmhg", "pulse_bpm", "position", "arm", "notes", "source"],
+    rows: rows.map((r) => [new Date(r.measuredAt * 1000).toISOString(), r.day, r.systolic, r.diastolic, r.pulseBpm, r.position, r.arm, r.notes, r.source]),
+  };
+}
+
+/** All Health Connect body composition readings for the signed-in user. */
+export async function bodyCompositionTable(ctx: QueryCtx): Promise<Table> {
+  const rows = await ctx.db
+    .select()
+    .from(bodyCompositionReadings)
+    .where(eq(bodyCompositionReadings.userId, ctx.userId))
+    .orderBy(asc(bodyCompositionReadings.measuredAt));
+  return {
+    columns: ["measured_at", "day", "lean_mass_kg", "bone_mass_kg", "body_water_pct", "source"],
+    rows: rows.map((r) => [new Date(r.measuredAt * 1000).toISOString(), r.day, r.leanMassKg, r.boneMassKg, r.bodyWaterPct, r.source]),
+  };
 }
 
 /** The journal's notes, one per day, for the journal JSON. */

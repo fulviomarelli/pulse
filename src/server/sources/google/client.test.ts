@@ -163,7 +163,7 @@ describe("list", () => {
     const { client, apiCalls } = setup(() => pages.shift()!);
     expect(await client.list("heart-rate", lm("2026-09-10"), lm("2026-09-11"))).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
     expect(apiCalls().map((c) => c.url.searchParams.get("pageToken"))).toEqual([null, "p2"]);
-    expect((await raws())).toHaveLength(0); // intraday pages are not archived
+    expect((await raws())).toHaveLength(2); // intraday pages are archived gzipped
   });
 
   it("listEach hands over one page at a time; other types' pages are archived", async () => {
@@ -244,13 +244,15 @@ describe("raw archive", () => {
     expect(r.fetchedAt).toBe(3);
   });
 
-  it("prunes pages fetched more than RAW_RETENTION_DAYS ago and keeps the rest", async () => {
+  it("keeps pages permanently by default and prunes only when retentionDays > 0", async () => {
     const now = 100 * 86_400;
     const edge = now - RAW_RETENTION_DAYS * 86_400;
     await archivePage(db, USER, { ...page, body: "old", fetchedAt: edge - 1 });
     await archivePage(db, USER, { ...page, body: "edge", fetchedAt: edge });
     await archivePage(db, USER, { ...page, body: "new", fetchedAt: now });
-    expect(await pruneRawPayloads(db, USER, now)).toBe(1);
+    expect(await pruneRawPayloads(db, USER, now)).toBe(0);
+    expect((await raws())).toHaveLength(3);
+    expect(await pruneRawPayloads(db, USER, now, RAW_RETENTION_DAYS)).toBe(1);
     expect((await raws()).map((r) => gunzipSync(r.gzBody).toString())).toEqual(["edge", "new"]);
     // A pruned page fetched again is archived again.
     expect(await archivePage(db, USER, { ...page, body: "old", fetchedAt: now })).toBe(true);

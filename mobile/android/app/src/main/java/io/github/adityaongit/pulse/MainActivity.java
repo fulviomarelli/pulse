@@ -14,6 +14,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(PulseServerPlugin.class);
+        registerPlugin(HealthConnectSyncPlugin.class);
+        HealthConnectSyncWorker.Companion.schedule(this);
         // BridgeActivity replays the launch intent through onNewIntent, so the shortcut's action is consumed here first.
         if (ACTION_CHANGE_SERVER.equals(getIntent().getAction())) {
             ServerStore.requestPicker(this);

@@ -187,7 +187,7 @@ describe("google sync", () => {
     expect(await state("heart-rate")).toMatchObject({ backfillDaysDone: 180, backfillDaysTotal: 180, lastError: null });
 
     // The normalized tables are filled the way the seed fills them.
-    expect(await day("2026-10-01")).toEqual({
+    expect(await day("2026-10-01")).toMatchObject({
       userId: USER,
       day: "2026-10-01",
       hrvMs: 41.5,
@@ -295,14 +295,14 @@ describe("google sync", () => {
     expect((await state(DEVICES_KEY))?.lastError).toBeNull();
   });
 
-  it("each pull prunes raw pages older than the retention window", async () => {
+  it("each pull keeps raw pages permanently by default", async () => {
     const { source } = setup();
     const old = NOW / 1000 - (RAW_RETENTION_DAYS + 1) * 86_400;
     await db.insert(rawPayloads).values({ userId: USER, type: "sleep", rangeStart: 0, rangeEnd: 1, bodyHash: "x", gzBody: Buffer.from(""), fetchedAt: old });
     await source.pull(USER);
     const kept = await db.select().from(rawPayloads);
-    expect(kept.length).toBeGreaterThan(0); // this pull's pages
-    expect(kept.every((r) => r.fetchedAt > old)).toBe(true);
+    expect(kept.length).toBeGreaterThan(1); // this pull's pages + old archived page
+    expect(kept.some((r) => r.fetchedAt === old)).toBe(true);
   });
 
   describe("records deleted in Fitbit", () => {

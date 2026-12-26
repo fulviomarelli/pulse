@@ -1,5 +1,10 @@
 // Health hub and its four detail screens (spec §7.6–7.10).
+import { activityCost } from "@/core/algorithms/activityCost";
 import { factorCopy } from "@/core/algorithms/healthspanFactor";
+import { hrvStatus } from "@/core/algorithms/hrvStatus";
+import { latestWeightTrend } from "@/core/algorithms/smoothedWeight";
+import { trainingReadiness } from "@/core/algorithms/trainingReadiness";
+import { classifyTrainingStatus } from "@/core/algorithms/trainingStatus";
 import { trendHref } from "@/lib/url";
 import type { TrendViewKey } from "./trendView";
 import type { HealthspanContribution } from "@/core/algorithms/healthspan";
@@ -8,8 +13,9 @@ import { standardConfig } from "@/core/scoring/trainingLoad";
 import { acwrTone } from "@/lib/bands";
 import { dayLabel, formatDay } from "@/lib/format";
 import { weekOf } from "@/lib/url";
-import { and, desc, eq, isNotNull, lte, max } from "drizzle-orm";
-import { dailyMetrics, dailyScores, dailyValues, healthRecords } from "../db/schema";
+import { and, desc, eq, isNotNull, lte, max, sql } from "drizzle-orm";
+import { bloodPressureReadings, bodyCompositionReadings, dailyMetrics, dailyScores, dailyValues, healthRecords } from "../db/schema";
+import { getBloodPressureSummary } from "./bloodPressure";
 import { minuteMeanHr } from "@/core/algorithms/stress";
 import { readHr, sampleRange } from "../samples";
 import { addDays, daysBetween, fractionalYears, localMidnight, wall } from "../time";
@@ -310,10 +316,11 @@ const num = (v: number, dp: number, signed = false) => {
 export async function getMonitor(day: string, ctx: QueryCtx, preloaded?: Map<string, DayRow>): Promise<MonitorVM> {
   const today = todayOf(ctx);
   const isToday = day === today;
-  const [rows, rhythm, measured] = await Promise.all([
+  const [rows, rhythm, measured, bloodPressure] = await Promise.all([
     preloaded?.has(addDays(day, -29)) ? preloaded : loadDays(ctx, addDays(day, -29), day),
     heartRhythm(ctx, day),
     measurements(ctx, day, today),
+    getBloodPressureSummary(day, ctx),
   ]);
   const row = rows.get(day);
   const hm = row?.healthMonitor;
@@ -365,6 +372,7 @@ export async function getMonitor(day: string, ctx: QueryCtx, preloaded?: Map<str
     vitals,
     heartRhythm: rhythm,
     measurements: measured,
+    bloodPressure,
   };
 }
 
@@ -397,7 +405,7 @@ const NO_RESULT: EcgCopy = { label: "No result", tone: "neutral", explanation: "
 async function heartRhythm(ctx: QueryCtx, day: string): Promise<HeartRhythm> {
   const h = healthRecords;
   const all = await ctx.db
-    .select({ id: h.id, kind: h.kind, ts: h.ts, day: h.day, data: h.data })
+    .select({ id: h.id, kind: h.kind, ts: h.ts, day: h.day, data: h.data, hasWaveform: sql<boolean>`${h.waveformGz} is not null` })
     .from(h)
     .where(and(eq(h.userId, ctx.userId), lte(h.day, day)))
     .orderBy(desc(h.ts));
@@ -405,7 +413,16 @@ async function heartRhythm(ctx: QueryCtx, day: string): Promise<HeartRhythm> {
   const ecg = rows("ecg").map((r): EcgReading => {
     const d = r.data as { result?: string; avgBpm?: number | null };
     const result = d.result ?? "RESULT_CLASSIFICATION_UNSPECIFIED";
-    return { id: r.id, at: ms(r.ts), day: r.day, time: wall(r.ts, ctx.timeZone).time.slice(0, 5), result, ...(ECG_RESULT[result] ?? NO_RESULT), avgBpm: finite(d.avgBpm) ? d.avgBpm : null };
+    return {
+      id: r.id,
+      at: ms(r.ts),
+      day: r.day,
+      time: wall(r.ts, ctx.timeZone).time.slice(0, 5),
+      result,
+      ...(ECG_RESULT[result] ?? NO_RESULT),
+      avgBpm: finite(d.avgBpm) ? d.avgBpm : null,
+      hasWaveform: !!r.hasWaveform,
+    };
   });
   const irn = rows("irn");
   return { ecg, irn: { count: irn.length, latestAt: irn[0] ? ms(irn[0].ts) : null, latestDay: irn[0]?.day ?? null } };
@@ -438,7 +455,14 @@ async function readings(ctx: QueryCtx, col: (typeof MEASUREMENTS)[number]["col"]
 }
 
 async function measurements(ctx: QueryCtx, day: string, today: string): Promise<Measurement[]> {
-  const all = await Promise.all(MEASUREMENTS.map((m) => readings(ctx, m.col)));
+  const [all, bcRows] = await Promise.all([
+    Promise.all(MEASUREMENTS.map((m) => readings(ctx, m.col))),
+    ctx.db
+      .select({ day: bodyCompositionReadings.day, lean: bodyCompositionReadings.leanMassKg, bone: bodyCompositionReadings.boneMassKg, water: bodyCompositionReadings.bodyWaterPct })
+      .from(bodyCompositionReadings)
+      .where(and(eq(bodyCompositionReadings.userId, ctx.userId), lte(bodyCompositionReadings.day, day)))
+      .orderBy(desc(bodyCompositionReadings.measuredAt)),
+  ]);
   const out: Measurement[] = [];
   for (const [i, m] of MEASUREMENTS.entries()) {
     const rs = all[i];
@@ -446,6 +470,11 @@ async function measurements(ctx: QueryCtx, day: string, today: string): Promise<
     const latest = rs.find((r) => r.day <= day);
     const prior = latest ? rs.filter((r) => r.day >= addDays(latest.day, -30) && r.day < latest.day).map((r) => r.value) : [];
     const { mean, sd } = meanSd(prior);
+    let caption = latest ? dayLabel(latest.day, today) : undefined;
+    if (m.key === "weight" && rs.length >= 2) {
+      const trend = latestWeightTrend(rs.filter((r) => r.day <= day));
+      if (trend != null) caption = `${caption ?? ""} · trend ${trend.toFixed(1)} kg`.replace(/^\s*·\s*/, "");
+    }
     out.push({
       key: m.key,
       label: m.label,
@@ -455,9 +484,33 @@ async function measurements(ctx: QueryCtx, day: string, today: string): Promise<
       average: mean,
       sd,
       direction: "neutral",
-      caption: latest ? dayLabel(latest.day, today) : undefined,
+      caption,
     });
   }
+  const bcDefs = [
+    { key: "lean_mass", label: "Lean body mass", unit: "kg", format: "decimal1" as const, pick: (r: typeof bcRows[number]) => r.lean },
+    { key: "bone_mass", label: "Bone mass", unit: "kg", format: "decimal1" as const, pick: (r: typeof bcRows[number]) => r.bone },
+    { key: "body_water", label: "Body water", unit: "%", format: "decimal1" as const, pick: (r: typeof bcRows[number]) => r.water },
+  ];
+  for (const b of bcDefs) {
+    const rs = bcRows.filter((r) => b.pick(r) != null).map((r) => ({ day: r.day, value: b.pick(r)! }));
+    if (!rs.length) continue;
+    const latest = rs[0];
+    const prior = rs.filter((r) => r.day >= addDays(latest.day, -30) && r.day < latest.day).map((r) => r.value);
+    const { mean, sd } = meanSd(prior);
+    out.push({
+      key: b.key,
+      label: b.label,
+      unit: b.unit,
+      format: b.format,
+      metric: ok(latest.value),
+      average: mean,
+      sd,
+      direction: "neutral",
+      caption: dayLabel(latest.day, today),
+    });
+  }
+  void bloodPressureReadings;
   return out;
 }
 
@@ -547,6 +600,47 @@ export async function getFitness(ctx: QueryCtx): Promise<FitnessVM> {
     const t = rows.get(d)?.trainingLoad;
     return { day: d, ctl: t?.ctl ?? null, atl: t?.atl ?? null, tsb: t?.tsb ?? null };
   });
+
+  // Compute HRV Status (7d vs 60d), Training Readiness (1–100), Training Status and Activity Cost.
+  const hrvWindow = Array.from({ length: 67 }, (_, k) => rows.get(addDays(last, k - 66))?.metrics?.hrvMs ?? null);
+  const hrvSt = hrvStatus(hrvWindow);
+  const hrvLowDays = [0, 1, 2].filter((k) => {
+    const st = hrvStatus(Array.from({ length: 67 }, (_, j) => rows.get(addDays(last, j - 66 - k))?.metrics?.hrvMs ?? null));
+    return st.status === "low" || (st.status === "unbalanced" && st.direction === "low");
+  }).length;
+  const vo2Points = Array.from({ length: 28 }, (_, k) => {
+    const d = addDays(last, k - 27);
+    const val = rows.get(d)?.metrics?.vo2maxRun ?? rows.get(d)?.metrics?.vo2maxDaily ?? null;
+    return val == null ? null : { day: d, value: val };
+  }).filter((p): p is { day: string; value: number } => p !== null);
+  const tStatus = classifyTrainingStatus({
+    acwr: tl?.acwr ?? null,
+    vo2Points,
+    hrvLowDays,
+    hrvBalanced: hrvSt.status ? hrvSt.status === "balanced" : null,
+  });
+  const sleepHist = [0, 1, 2].map((k) => rows.get(addDays(last, -k))?.sleep?.performance ?? null);
+  const stressHist = [0, 1, 2].map((k) => rows.get(addDays(last, -k))?.stress?.average ?? null);
+  const tReadiness = trainingReadiness({
+    sleep: row?.sleep?.performance ?? null,
+    recoveryHours: row?.recovery?.value != null ? Math.round(((100 - row.recovery.value) / 100) * 48) : null,
+    hrvStatus: hrvSt.status ? { status: hrvSt.status, direction: hrvSt.direction } : null,
+    loadRatio: tl?.acwr ?? null,
+    sleepHistory: sleepHist,
+    stressHistory: stressHist,
+    hoursAwake: null,
+  });
+  const exList = await exercisesBetween(ctx, addDays(last, -90), last);
+  const daysByKind = new Map<string, Set<string>>();
+  for (const ex of exList) {
+    const set = daysByKind.get(ex.type) ?? new Set<string>();
+    set.add(ex.day);
+    daysByKind.set(ex.type, set);
+  }
+  const recMap = new Map<string, number>();
+  for (const [d, r] of rows) if (r.recovery?.value != null) recMap.set(d, r.recovery.value);
+  const cost = activityCost(daysByKind, recMap);
+
   return {
     vo2,
     trend: {
@@ -555,6 +649,12 @@ export async function getFitness(ctx: QueryCtx): Promise<FitnessVM> {
     trainingLoad,
     load,
     loadReason: load.some((p) => p.ctl != null) ? null : { reason: "calibrating", nightsLeft: Math.max(1, standardConfig.minimumDays - (tl?.contiguousDays ?? 0)) },
+    analytics: {
+      hrvStatus: hrvSt,
+      trainingReadiness: tReadiness,
+      trainingStatus: tStatus,
+      activityCost: cost,
+    },
   };
 }
 

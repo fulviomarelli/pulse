@@ -12,15 +12,15 @@ export const FEATURES = {
   /** Share a live workout card. */
   liveShare: false,
   /** A multi-day coaching plan with progress. */
-  myPlan: false,
+  myPlan: true,
   /** A smart alarm set from Pulse. Fitbit's alarms are not readable through Google Health. */
   sleepAlarm: false,
-  /** Share of the night in high, medium and low stress. Pulse's stress model leaves sleep minutes out. */
-  sleepStress: false,
-  /** Weekly zone, strength and step goals. Pulse has no goals or weekly plan. */
-  goals: false,
-  /** Health's Blood Pressure Insights (Beta). Pulse reads no blood pressure. */
-  bloodPressure: false,
+  /** Share of the night in high, medium and low stress. Computed from sleeping HR proxy. */
+  sleepStress: true,
+  /** Weekly zone, strength and step goals. */
+  goals: true,
+  /** Health's Blood Pressure Insights (manual, CSV, Health Connect). */
+  bloodPressure: true,
   /** An activity's strain split into cardio and muscular load. Pulse measures heart rate only. */
   muscularLoad: false,
 } as const

@@ -149,6 +149,87 @@ export default async function FitnessPage() {
           )}
         </SectionShell>,
       ]}
+      footer={
+        vm.analytics && (
+          <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
+            <SectionShell variant="card" title="Training Readiness">
+              {vm.analytics.trainingReadiness ? (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <span className="font-numeric text-4xl leading-10 font-bold tabular-nums">{vm.analytics.trainingReadiness.score}</span>
+                    <StatusChip tone={vm.analytics.trainingReadiness.score >= 75 ? "optimal" : vm.analytics.trainingReadiness.score >= 50 ? "neutral" : "warning"}>
+                      {vm.analytics.trainingReadiness.band}
+                    </StatusChip>
+                  </div>
+                  {vm.analytics.trainingReadiness.limiting && (
+                    <p className={CAPTION}>Limiting factor: {vm.analytics.trainingReadiness.limiting}</p>
+                  )}
+                </div>
+              ) : (
+                <ReasonPlaceholder reason="calibrating" size="md" copy="Needs sleep, recovery time and at least 3 factors." />
+              )}
+            </SectionShell>
+
+            <SectionShell variant="card" title="Training Status">
+              {vm.analytics.trainingStatus ? (
+                <div className="space-y-2">
+                  <StatusChip tone={vm.analytics.trainingStatus.tone}>{vm.analytics.trainingStatus.label}</StatusChip>
+                  {vm.analytics.trainingStatus.vo2TrendPerMonth != null && (
+                    <p className={CAPTION}>
+                      VO2 max trend: {vm.analytics.trainingStatus.vo2TrendPerMonth > 0 ? "+" : ""}
+                      {vm.analytics.trainingStatus.vo2TrendPerMonth} ml/kg/min per month
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <ReasonPlaceholder reason="calibrating" size="md" copy="Needs training load history." />
+              )}
+            </SectionShell>
+
+            <SectionShell variant="card" title="HRV Status (7-day)">
+              {vm.analytics.hrvStatus.status ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-3">
+                    <span className="font-numeric text-3xl leading-9 font-bold tabular-nums">
+                      {Math.round(vm.analytics.hrvStatus.weekAverage)} ms
+                    </span>
+                    <StatusChip tone={vm.analytics.hrvStatus.status === "balanced" ? "optimal" : vm.analytics.hrvStatus.status === "low" ? "alert" : "warning"}>
+                      {vm.analytics.hrvStatus.status}
+                      {vm.analytics.hrvStatus.direction ? ` (${vm.analytics.hrvStatus.direction})` : ""}
+                    </StatusChip>
+                  </div>
+                  <p className={CAPTION}>
+                    Baseline band: {Math.round(vm.analytics.hrvStatus.band.low)}–{Math.round(vm.analytics.hrvStatus.band.high)} ms ({vm.analytics.hrvStatus.baselineNights} nights)
+                  </p>
+                </div>
+              ) : (
+                <ReasonPlaceholder reason="calibrating" size="md" copy={`Building baseline (${vm.analytics.hrvStatus.baselineNights}/14 nights).`} />
+              )}
+            </SectionShell>
+
+            <SectionShell variant="card" title="Activity Cost">
+              {vm.analytics.activityCost.items.length ? (
+                <ul className="divide-y divide-border">
+                  {vm.analytics.activityCost.items.slice(0, 6).map((item) => (
+                    <li key={item.kind} className="flex min-h-11 items-center justify-between gap-2 py-1.5 text-sm">
+                      <span className="font-medium capitalize">{item.kind.toLowerCase().replaceAll("_", " ")}</span>
+                      {item.reason === null ? (
+                        <span className="font-numeric tabular-nums">
+                          {item.change > 0 ? "+" : ""}{item.change} rec · {item.daysToBaseline != null ? `${item.daysToBaseline}d bounce` : ">7d"}
+                        </span>
+                      ) : (
+                        <span className={CAPTION}>{item.sessions}/4 sessions</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className={CAPTION}>No workouts with next-morning Recovery yet.</p>
+              )}
+            </SectionShell>
+          </div>
+        )
+      }
     />
   )
 }

@@ -18,6 +18,14 @@ export async function saveProfileAction(_: ProfileFormState, form: FormData): Pr
   const user = await currentUser();
   if (!user) return SIGNED_OUT;
   const timeFormat = form.get("timeFormat");
+  const bpGuideline = form.get("bpGuideline");
+  const excludeTaggedRaw = form.get("excludeTaggedDays");
+  const customZonesRaw = form.get("customHrZones");
+  let customHrZones: number[] | null | undefined = undefined;
+  if (typeof customZonesRaw === "string") {
+    const trimmed = customZonesRaw.trim();
+    customHrZones = trimmed === "" ? null : trimmed.split(",").map((x) => Number(x.trim()));
+  }
   const r = ProfileInput.safeParse({
     birthDate: form.get("birthDate"),
     sex: form.get("sex") ?? undefined,
@@ -25,6 +33,9 @@ export async function saveProfileAction(_: ProfileFormState, form: FormData): Pr
     heightCm: optional(form.get("heightCm")),
     timeZone: form.get("timeZone") ?? undefined,
     timeFormat: typeof timeFormat === "string" && timeFormat !== "" ? timeFormat : undefined,
+    bpGuideline: bpGuideline === "aha" || bpGuideline === "esh" ? bpGuideline : undefined,
+    excludeTaggedDays: excludeTaggedRaw === null ? undefined : excludeTaggedRaw === "true" || excludeTaggedRaw === "on",
+    customHrZones,
   });
   if (!r.success) {
     const fields: Partial<Record<keyof ProfileInput, string>> = {};

@@ -96,6 +96,48 @@ export default async function SleepPage({ searchParams }: PageProps<"/sleep">) {
           <Planner vm={vm} timeZone={timeZone} timeFormat={timeFormat} />
           <HashScroll />
         </SectionShell>,
+        vm.biometrics && (
+          <SectionShell key="biometrics" variant="card" title="Nightly biometrics" level={2}>
+            <dl className="grid grid-cols-2 gap-3">
+              {vm.biometrics.shortAwakeningsCount > 0 && (
+                <div>
+                  <dt className={CAPTION}>Short awakenings</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">{vm.biometrics.shortAwakeningsCount}</dd>
+                </div>
+              )}
+              {vm.biometrics.hrvIntradayCount > 0 && (
+                <div>
+                  <dt className={CAPTION}>Intraday HRV ({vm.biometrics.hrvIntradayCount} pts)</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">{vm.biometrics.hrvIntradayAvg ?? "--"} ms</dd>
+                </div>
+              )}
+              {vm.biometrics.spo2IntradayCount > 0 && (
+                <div>
+                  <dt className={CAPTION}>Intraday SpO2 ({vm.biometrics.spo2IntradayCount} pts)</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">min {vm.biometrics.spo2IntradayMin ?? "--"}%</dd>
+                </div>
+              )}
+              {vm.biometrics.respSleep?.deep != null && (
+                <div>
+                  <dt className={CAPTION}>Deep sleep resp</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">{vm.biometrics.respSleep.deep.toFixed(1)} rpm</dd>
+                </div>
+              )}
+              {vm.biometrics.respSleep?.rem != null && (
+                <div>
+                  <dt className={CAPTION}>REM sleep resp</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">{vm.biometrics.respSleep.rem.toFixed(1)} rpm</dd>
+                </div>
+              )}
+              {vm.biometrics.respSleep?.light != null && (
+                <div>
+                  <dt className={CAPTION}>Light sleep resp</dt>
+                  <dd className="font-numeric text-base font-bold tabular-nums">{vm.biometrics.respSleep.light.toFixed(1)} rpm</dd>
+                </div>
+              )}
+            </dl>
+          </SectionShell>
+        ),
       ].filter(Boolean)}
       footer={<WeeklyTrends cards={weekly} d={d} today={today} />}
     />

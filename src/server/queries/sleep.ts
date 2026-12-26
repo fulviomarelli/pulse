@@ -1,7 +1,8 @@
+import { computeSleepStress } from "@/core/algorithms/sleepStress";
 import { FEATURES } from "@/lib/features";
 import { metricHref, trendHref } from "@/lib/url";
-import { and, eq } from "drizzle-orm";
-import { sleepSegments, sleepSessions } from "../db/schema";
+import { and, eq, inArray } from "drizzle-orm";
+import { intradayBiometrics, sleepSegments, sleepSessions } from "../db/schema";
 import { readHr } from "../samples";
 import { addDays, localMinutes } from "../time";
 import {
@@ -96,7 +97,11 @@ export async function getSleep(day: string, ctx: QueryCtx): Promise<SleepVM> {
     : fromReason(noNight, isToday);
 
   const plan = planVM(ctx, row, isToday);
-  const [stages, nightHr] = await Promise.all([stagesOf(ctx, row, noNight), main ? nightHrOf(ctx, main.start, main.end) : fromReason<never>(noNight, isToday)]);
+  const [stages, nightHr, biometrics] = await Promise.all([
+    stagesOf(ctx, row, noNight),
+    main ? nightHrOf(ctx, main.start, main.end) : fromReason<never>(noNight, isToday),
+    sleepBiometricsOf(ctx, day, main?.id ?? null),
+  ]);
   const effPrior = priorStats(rows, day, efficiencyPct);
   const span = main ? Math.max(1, main.end - main.start) * 1000 : 1;
   const efficiency: SleepVM["efficiency"] = main
@@ -113,6 +118,8 @@ export async function getSleep(day: string, ctx: QueryCtx): Promise<SleepVM> {
           .map((g) => ({ at: (g.start - main.start * 1000) / span, width: (g.end - g.start) / span })),
       })
     : fromReason(noNight, isToday);
+  const sleepStress = main && nightHr.value ? computeNightStress(nightHr.value, stages?.value?.segments ?? [], row?.metrics?.rhrBpm ?? ctx.profile.maxHr * 0.35, ctx.profile.maxHr) : none<never>("no_data");
+
   return {
     day,
     isToday,
@@ -127,7 +134,8 @@ export async function getSleep(day: string, ctx: QueryCtx): Promise<SleepVM> {
     details,
     restorative,
     efficiency,
-    sleepStress: none("no_data"),
+    sleepStress,
+    biometrics,
     planner: plan.value ? ok({ ...plan.value, weekdayWake: !plan.value.weekend }) : (plan as Metric<never>),
   };
 }
@@ -196,6 +204,62 @@ export async function nightHrOf(ctx: QueryCtx, start: number, end: number): Prom
   const inNight = rows.filter((r) => r.m + 60 > start && r.m < end).length;
   if (inNight < (end - start) / 180) return none("insufficient_hr_data");
   return ok({ bed: ms(start), wake: ms(end), points });
+}
+
+function computeNightStress(
+  nightHr: { bed: number; wake: number; points: TimePoint[] },
+  segments: { stage: Stage; start: number; end: number }[],
+  restingHr: number,
+  maxHr: number,
+): SleepVM["sleepStress"] {
+  const inNight = nightHr.points.filter((p) => p.t >= nightHr.bed && p.t < nightHr.wake);
+  const hrVals = inNight.map((p) => p.v);
+  const asleep = inNight.map((p) => {
+    if (!segments.length) return true;
+    const seg = segments.find((s) => p.t >= s.start && p.t < s.end);
+    return !seg || seg.stage !== "awake";
+  });
+  const res = computeSleepStress(hrVals, asleep, restingHr, maxHr);
+  if (!res) return none("insufficient_hr_data");
+  return ok({
+    pct: res.pct,
+    average: null,
+    bed: nightHr.bed,
+    wake: nightHr.wake,
+    points: inNight.map((p, i) => ({ t: p.t, v: res.series[i] })),
+    minutes: { high: res.stressedMin, medium: res.mediumMin, low: res.lowMin },
+  });
+}
+
+async function sleepBiometricsOf(ctx: QueryCtx, day: string, sessionId: string | null): Promise<SleepVM["biometrics"]> {
+  const [sess, bios] = await Promise.all([
+    sessionId
+      ? ctx.db
+          .select({ shortAwakenings: sleepSessions.shortAwakenings })
+          .from(sleepSessions)
+          .where(and(eq(sleepSessions.userId, ctx.userId), eq(sleepSessions.id, sessionId)))
+      : Promise.resolve([]),
+    ctx.db
+      .select({ type: intradayBiometrics.type, data: intradayBiometrics.data })
+      .from(intradayBiometrics)
+      .where(and(eq(intradayBiometrics.userId, ctx.userId), eq(intradayBiometrics.day, day), inArray(intradayBiometrics.type, ["hrv_intraday", "spo2_intraday", "resp_sleep_summary"]))),
+  ]);
+  const shortAwakeningsCount = sess[0]?.shortAwakenings?.length ?? 0;
+  const hrv = (bios.find((b) => b.type === "hrv_intraday")?.data as { rmssd: number }[] | undefined) ?? [];
+  const spo2 = (bios.find((b) => b.type === "spo2_intraday")?.data as { pct: number }[] | undefined) ?? [];
+  const respArr = (bios.find((b) => b.type === "resp_sleep_summary")?.data as { full?: { bpm: number | null } | null; deep?: { bpm: number | null } | null; light?: { bpm: number | null } | null; rem?: { bpm: number | null } | null }[] | undefined) ?? [];
+  const resp = respArr[0]
+    ? { full: respArr[0].full?.bpm ?? null, deep: respArr[0].deep?.bpm ?? null, light: respArr[0].light?.bpm ?? null, rem: respArr[0].rem?.bpm ?? null }
+    : null;
+  if (!shortAwakeningsCount && !hrv.length && !spo2.length && !resp) return null;
+  return {
+    shortAwakeningsCount,
+    respSleep: resp,
+    hrvIntradayCount: hrv.length,
+    hrvIntradayAvg: hrv.length ? Math.round((hrv.reduce((s, x) => s + x.rmssd, 0) / hrv.length) * 10) / 10 : null,
+    spo2IntradayCount: spo2.length,
+    spo2IntradayMin: spo2.length ? Math.min(...spo2.map((x) => x.pct)) : null,
+  };
 }
 
 /** Bedtime as minutes from midnight, evening negative. */

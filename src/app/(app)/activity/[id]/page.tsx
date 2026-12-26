@@ -103,7 +103,34 @@ export default async function ActivityPage({ params }: PageProps<"/activity/[id]
         ),
       ].filter(Boolean)}
       // With the coach set up, its pill takes the insight's place (activity-weightlifting-detail-top, spec §11 R44); without it, the templated insight.
-      footer={coach ? <CoachGlance id={vm.id} question={`Tell me about my ${vm.name.toLowerCase()} on ${dayLabel(vm.day, today).toLowerCase()}.`} /> : vm.insight && <InsightCard body={vm.insight} />}
+      footer={
+        <div className="space-y-6">
+          {vm.trainingEffect && (
+            <SectionShell variant="section" title="Training effect" aside="Firstbeat EPOC model" level={2}>
+              <Card className="grid grid-cols-2 gap-4 p-4 sm:grid-cols-4">
+                <div>
+                  <p className={CAPTION}>Aerobic TE</p>
+                  <p className="font-numeric text-2xl font-bold tabular-nums">{vm.trainingEffect.aerobicTe.toFixed(1)} / 5.0</p>
+                </div>
+                <div>
+                  <p className={CAPTION}>Effect</p>
+                  <p className="text-[15px] font-semibold">{vm.trainingEffect.label}</p>
+                </div>
+                <div>
+                  <p className={CAPTION}>Primary benefit</p>
+                  <p className="text-[15px] font-semibold capitalize">{vm.trainingEffect.primaryBenefit}</p>
+                </div>
+                <div>
+                  <p className={CAPTION}>Recovery time</p>
+                  <p className="font-numeric text-2xl font-bold tabular-nums">{vm.trainingEffect.recoveryHours} h</p>
+                </div>
+              </Card>
+            </SectionShell>
+          )}
+          {vm.extended && <ExtendedTelemetry ext={vm.extended} />}
+          {coach ? <CoachGlance id={vm.id} question={`Tell me about my ${vm.name.toLowerCase()} on ${dayLabel(vm.day, today).toLowerCase()}.`} /> : vm.insight && <InsightCard body={vm.insight} />}
+        </div>
+      }
     />
   )
 }
@@ -189,5 +216,58 @@ function HeartRateRecovery({ hrr }: { hrr: ActivityVM["hrr"] }) {
       </div>
       <p className={`${CAPTION} max-w-[65ch] text-pretty`}>Drop in the first 60 seconds after you stopped. Above 20 is typical for fit adults.</p>
     </div>
+  )
+}
+
+function ExtendedTelemetry({ ext }: { ext: NonNullable<ActivityVM["extended"]> }) {
+  const items: [string, string][] = []
+  if (ext.activeDurationS != null) items.push(["Active duration", `${Math.round(ext.activeDurationS / 60)} min`])
+  if (ext.avgHrBpm != null) items.push(["Google avg HR", `${Math.round(ext.avgHrBpm)} bpm`])
+  if (ext.steps != null) items.push(["Google steps", formatValue("grouped", ext.steps)])
+  if (ext.azm != null) items.push(["Active Zone Min", String(ext.azm)])
+  if (ext.splitsCount > 0) items.push(["Splits", String(ext.splitsCount)])
+  if (ext.eventsCount > 0) items.push(["Events", String(ext.eventsCount)])
+  if (ext.avgPowerW != null) items.push(["Avg power", `${Math.round(ext.avgPowerW)} W`])
+  if (ext.maxPowerW != null) items.push(["Max power", `${Math.round(ext.maxPowerW)} W`])
+  if (ext.avgSpeedMps != null) items.push(["Avg speed", `${(ext.avgSpeedMps * 3.6).toFixed(1)} km/h`])
+  if (ext.avgCadence != null) items.push(["Avg cadence", `${Math.round(ext.avgCadence)}`])
+  if (ext.lapsCount > 0) items.push(["HC laps", String(ext.lapsCount)])
+
+  let polyline: string | null = null
+  if (ext.routePoints.length >= 2) {
+    const lats = ext.routePoints.map((p) => p[0])
+    const lngs = ext.routePoints.map((p) => p[1])
+    const minLat = Math.min(...lats), maxLat = Math.max(...lats)
+    const minLng = Math.min(...lngs), maxLng = Math.max(...lngs)
+    const span = Math.max(maxLat - minLat, maxLng - minLng, 1e-6)
+    polyline = ext.routePoints
+      .map(([lat, lng]) => `${(12 + ((lng - minLng) / span) * 176).toFixed(1)},${(108 - ((lat - minLat) / span) * 96).toFixed(1)}`)
+      .join(" ")
+  }
+
+  if (!items.length && !polyline) return null
+  return (
+    <SectionShell variant="section" title="Telemetry & details" aside={ext.hcSource ? "Google + Health Connect" : "Google Health"} level={2}>
+      <Card className="gap-4 p-4">
+        {items.length > 0 && (
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {items.map(([label, val]) => (
+              <div key={label}>
+                <dt className={CAPTION}>{label}</dt>
+                <dd className="font-numeric text-base font-bold tabular-nums">{val}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {polyline && (
+          <div className="space-y-1.5 border-t border-border pt-3">
+            <p className={CAPTION}>GPS route ({ext.routePoints.length} points)</p>
+            <svg viewBox="0 0 200 120" className="h-32 w-full max-w-md rounded-lg bg-muted/50" role="img" aria-label="GPS route">
+              <polyline fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" className="text-strain" points={polyline} />
+            </svg>
+          </div>
+        )}
+      </Card>
+    </SectionShell>
   )
 }

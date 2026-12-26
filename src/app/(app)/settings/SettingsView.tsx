@@ -268,7 +268,7 @@ export function Profile({ profile }: { profile: SettingsVM["profile"] }) {
  * Settings body: configuration only (U21), one section at a time (SettingsLayout): Account (with profile), Data source (with sync),
  * App (appearance, install, notifications) and, with coach access, Coach. About, reports, exports and help live in More.
  */
-export function SettingsView({ vm, now, account, coach, pushKey = null, initial }: { vm: SettingsVM; now: number; account: SettingsAccount; coach?: React.ReactNode; pushKey?: string | null; initial?: string | null }) {
+export function SettingsView({ vm, now, account, coach, apiTokens, preferences, pushKey = null, initial }: { vm: SettingsVM; now: number; account: SettingsAccount; coach?: React.ReactNode; apiTokens?: React.ReactNode; preferences?: React.ReactNode; pushKey?: string | null; initial?: string | null }) {
   const sections: SettingsSection[] = [
     {
       id: "account",
@@ -286,7 +286,7 @@ export function SettingsView({ vm, now, account, coach, pushKey = null, initial 
         </>
       ),
     },
-    { id: "source", label: "Data source", node: <DataSource vm={vm} now={now} googleEmail={account.googleEmail} /> },
+    { id: "source", label: "Data source", node: <><DataSource vm={vm} now={now} googleEmail={account.googleEmail} />{apiTokens}</> },
     {
       id: "app",
       label: "App",
@@ -296,6 +296,7 @@ export function SettingsView({ vm, now, account, coach, pushKey = null, initial 
             <ThemePicker />
             <p className="mt-2 text-[13px] leading-[18px] text-pretty text-muted-foreground">System follows this device’s light or dark setting.</p>
           </SectionShell>
+          {preferences}
           <AppSettings pushKey={pushKey} />
         </>
       ),
