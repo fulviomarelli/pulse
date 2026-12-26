@@ -1,4 +1,5 @@
 import { connection } from "next/server"
+import { listUserApiTokens } from "@/server/apiTokens"
 import { isAdmin } from "@/server/admin"
 import { getConfig } from "@/server/config"
 import { currentUser, DEMO_EMAIL } from "@/server/auth"
@@ -10,6 +11,8 @@ import { userCtx } from "@/server/queries/common"
 import { CoachSettings } from "../coach/CoachSettings"
 import { getSettings } from "@/server/queries/settings"
 import { DetailShell } from "@/components/shells/DetailShell"
+import { ApiTokensCard } from "./ApiTokensCard"
+import { PreferencesCard } from "./PreferencesCard"
 import { OAuthToast } from "./SettingsClient"
 import { SettingsView } from "./SettingsView"
 
@@ -26,14 +29,17 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   await connection()
   const { s } = await searchParams
   const ctx = await userCtx()
-  const [vm, user, avatar, googleEmail, coach, coachState] = await Promise.all([
+  const [vm, user, avatar, googleEmail, coach, coachState, tokens] = await Promise.all([
     getSettings(ctx),
     currentUser(),
     avatarSrc(ctx.db, ctx.userId),
     connectedGoogleEmail(ctx.db, ctx.userId),
     coachAccess(ctx.db, ctx.userId),
     coachSetup(ctx.db, ctx.userId),
+    listUserApiTokens(ctx.db, ctx.userId),
   ])
+  const now = requestTime()
+  const ingestEndpoint = `${getConfig().appUrl ?? ""}/api/ingest/health-connect`
   // Same rule as the admin gate: only a Google instance has an admin panel.
   const admin = getConfig().dataSource === "google" && (await isAdmin(ctx.db, ctx.userId))
   return (
@@ -46,8 +52,24 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
           <SettingsView
             initial={typeof s === "string" ? s : null}
             vm={vm}
-            now={requestTime()}
+            now={now}
             pushKey={pushPublicKey()}
+            apiTokens={<ApiTokensCard tokens={tokens} now={now} endpoint={ingestEndpoint} />}
+            preferences={
+              <PreferencesCard
+                defaults={{
+                  birthDate: ctx.profile.birthDate,
+                  sex: ctx.profile.sex,
+                  maxHr: ctx.profile.maxHrSource === "set" ? ctx.profile.maxHr : null,
+                  heightCm: ctx.profile.heightCm,
+                  timeZone: ctx.profile.timeZone,
+                  timeFormat: ctx.profile.timeFormat,
+                  bpGuideline: ctx.profile.bpGuideline,
+                  excludeTaggedDays: ctx.profile.excludeTaggedDays,
+                  customHrZones: ctx.profile.customHrZones,
+                }}
+              />
+            }
             coach={coach && <CoachSettings setup={coachState} providers={providerOptions()} providerLabel={providerLabel(coachState.provider)} notifications={pushPublicKey() !== null} />}
             account={{
               email: user?.email ?? null,

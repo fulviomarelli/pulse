@@ -1,5 +1,5 @@
 import { connection } from "next/server"
-import { Archive, BookOpen, CalendarDays, CalendarRange, ChartLine, Database, ListChecks, Palette, Plug, UserRound, BotMessageSquare } from "lucide-react"
+import { Archive, BookOpen, Brain, CalendarDays, CalendarRange, ChartLine, Database, ListChecks, Palette, Plug, Target, UserRound, Utensils, BotMessageSquare } from "lucide-react"
 import { formatDay, rangeLabel } from "@/lib/format"
 import { coachAccess } from "@/server/coach/store"
 import { userCtx } from "@/server/queries/common"
@@ -40,6 +40,14 @@ export default async function MorePage() {
       <div className={MORE_COLUMN}>
         <LinkList title="Account & settings" rows={settings} className="xl:hidden" />
         <LinkList title="Reports" rows={reports} />
+        <LinkList
+          title="Planning & tools"
+          rows={[
+            { icon: Target, label: "Weekly Plan & Goals", href: "/goals" },
+            { icon: Utensils, label: "Nutrition & Calorie Balance", href: "/nutrition" },
+            { icon: Brain, label: "Coach Memory", href: "/coach/memory" },
+          ]}
+        />
         <LinkList title="Trends" rows={[{ icon: ChartLine, label: "Trends", aside: "Up to 1 year", href: "/trends" }]} />
         <LinkList
           title="Journal"

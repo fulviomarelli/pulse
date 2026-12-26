@@ -8,12 +8,13 @@ import { requestUser } from "@/server/auth";
 import { answerApprovals, settlePending } from "@/server/coach/approvals";
 import { coachHistory } from "@/server/coach/history";
 import { coachInstructions } from "@/server/coach/instructions";
+import { captureMemories, listActiveMemories } from "@/server/coach/memory";
 import { allowRequest, claimChat, coachModel, loadChat, saveChat } from "@/server/coach/store";
 import { coachTexts } from "@/server/coach/texts";
 import { coachApproval } from "@/server/coach/logTools";
 import { coachTools } from "@/server/coach/tools";
 import { getDb } from "@/server/db";
-import { ctxOf } from "@/server/queries/common";
+import { ctxOf, todayOf } from "@/server/queries/common";
 
 /**
  * One request per turn: the chat id and the newest user message (the server holds the history). `trigger` and
@@ -88,10 +89,19 @@ export async function POST(req: Request) {
   if ("approvals" in b && !(await claimChat(db, user.userId, b.id, saved, messages))) return fail(409, "answered");
 
   const started = Date.now();
+  const today = todayOf(ctx);
+  const memories = await listActiveMemories(db, user.userId, today);
   const history = await coachHistory(messages, m.model, texts, req.signal);
+  const lastUserText =
+    "message" in b
+      ? (b.message.parts as { type?: string; text?: string }[])
+          .filter((p) => p.type === "text" && typeof p.text === "string")
+          .map((p) => p.text!)
+          .join(" ")
+      : "";
   const result = streamText({
     model: m.model,
-    instructions: coachInstructions(ctx, texts, m.instructions),
+    instructions: coachInstructions(ctx, texts, m.instructions, memories),
     messages: history.modelMessages,
     tools,
     toolApproval: coachApproval,
@@ -108,6 +118,9 @@ export async function POST(req: Request) {
       generateMessageId: () => crypto.randomUUID(),
       onEnd: async ({ messages: all }) => {
         await saveChat(db, user.userId, b.id, all);
+        if (lastUserText) {
+          void captureMemories({ db, userId: user.userId, model: m.model, provider: m.provider, chatId: b.id, userText: lastUserText, today });
+        }
         console.info(`[coach] user ${user.userId} via ${m.provider}: ${Date.now() - started} ms`);
       },
       onError: (e) => {

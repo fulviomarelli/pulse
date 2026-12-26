@@ -88,6 +88,14 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
     description: "Read dated personal-range vitals and illness signal, Pulse Age, VO2 max and training-load status. Use alongside get_day and recent workouts for training advice or conflicting signals. Historical requests must use only measurements on or before that day. No diagnosis; unavailable or provisional signals cannot justify confident advice.",
     params: { day: DAY },
   },
+  get_blood_pressure: {
+    description: "Read blood pressure readings (latest, 7-day and 30-day averages, and all individual readings for the requested day including arm, position and pulse). Informational only, never a medical diagnosis.",
+    params: { day: DAY },
+  },
+  get_goals: {
+    description: "Read the user's current weekly plan targets and progress (HR zones 1-3, HR zones 4-5, strength training, weekly steps, and average nightly sleep).",
+    params: {},
+  },
   get_report: {
     description: "Read the latest weekly or monthly report for a broad review: exact period, partial flag, score and metric averages, changes, training balance, best/worst days and habit effects. Use get_trend for a specific historical window. Do not treat a partial report as a complete period.",
     params: { kind: { type: "one of: week, month; default week", description: "Latest weekly or monthly report, not an arbitrary historical period." } },

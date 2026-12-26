@@ -5,13 +5,20 @@ import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { type Db, rows, sql } from "../db";
 import {
+  apiTokens,
+  bloodPressureReadings,
+  bodyCompositionReadings,
+  coachMemories,
   dailyMetrics,
   dailyScores,
   dailyValues,
   dashboardMetrics,
   exercises,
+  exerciseTelemetry,
   healthRecords,
+  intradayBiometrics,
   intradaySeries,
+  weeklyGoals,
   journalEntries,
   journalNotes,
   journalTags,
@@ -168,6 +175,13 @@ beforeAll(async () => {
     { ...user, type: "seed", lastSuccessAt: NOW - 777, lastError: "[seed] INTRUDER" },
   ]);
   await db.insert(oauthTokens).values({ ...user, accessToken: "INTRUDER", refreshToken: "INTRUDER", expiresAt: NOW, scope: "INTRUDER", revokedAt: NOW, updatedAt: NOW });
+  await db.insert(bloodPressureReadings).values({ ...user, measuredAt: NOW - 1000, day: TODAY, systolic: 177, diastolic: 97, pulseBpm: 77, notes: "INTRUDER", source: "manual", createdAt: NOW });
+  await db.insert(bodyCompositionReadings).values({ ...user, measuredAt: NOW - 1000, day: TODAY, leanMassKg: 77.7, boneMassKg: 7.7, bodyWaterPct: 77.7, source: "health_connect", createdAt: NOW });
+  await db.insert(exerciseTelemetry).values({ ...user, exerciseId: "INTRUDER-run", avgPowerW: 777.7, maxPowerW: 777.7, avgSpeedMps: 7.7, avgCadence: 177.7, updatedAt: NOW });
+  await db.insert(intradayBiometrics).values({ ...user, day: TODAY, type: "hrv_intraday", data: [{ ts: NOW, rmssd: 777.7 }] });
+  await db.insert(apiTokens).values({ ...user, name: "INTRUDER", tokenHash: "INTRUDER_HASH", tokenPrefix: "pulse_INT", createdAt: NOW });
+  await db.insert(coachMemories).values({ ...user, id: "INTRUDER-mem", text: "INTRUDER memory", category: "condition", status: "active", sourceDay: TODAY, createdAt: NOW, updatedAt: NOW });
+  await db.insert(weeklyGoals).values({ ...user, sleepHoursTarget: 9.5, strainTarget: 19, zone13MinTarget: 777, zone45MinTarget: 77, strengthMinTarget: 77, stepsDailyTarget: 77777, updatedAt: NOW });
 });
 
 describe("screen queries are scoped to one user", () => {

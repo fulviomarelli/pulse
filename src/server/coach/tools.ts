@@ -11,6 +11,8 @@ import { getActivities } from "../queries/activities";
 import { getActivity } from "../queries/activity";
 import { energyBankVM } from "../queries/home";
 import { dayStartOf, firstDay, loadDays, maybe, meanSd, todayOf, type QueryCtx } from "../queries/common";
+import { getGoals } from "../queries/goals";
+import { getBloodPressureSummary } from "../queries/bloodPressure";
 import { acwrStatus, getFitness, getHealthHub, getMonitor } from "../queries/health";
 import { getJournalInsights } from "../queries/journal";
 import { getRecovery } from "../queries/recovery";
@@ -157,7 +159,7 @@ export function coachTools(ctx: QueryCtx, t: Texts = defaultTexts) {
       execute: async ({ id }) => {
         const a = await getActivity(id, ctx);
         if (!a || a.day > todayOf(ctx)) return { workout: null, reason: "no_data" as const };
-        return { workout: { id: a.id, day: a.day, name: a.name, minutes: Math.round((a.end - a.start) / 60_000), strain: num(a.strain, 1), stats: a.stats.map((v) => ({ label: v.label, unit: v.unit ?? null, ...num(v.metric, 1), baseline: v.average })), zones: a.zones, zoneNote: a.zoneNote, hrRecovery: a.hrr, insight: a.insight }, reason: null };
+        return { workout: { id: a.id, day: a.day, name: a.name, minutes: Math.round((a.end - a.start) / 60_000), strain: num(a.strain, 1), stats: a.stats.map((v) => ({ label: v.label, unit: v.unit ?? null, ...num(v.metric, 1), baseline: v.average })), zones: a.zones, zoneNote: a.zoneNote, hrRecovery: a.hrr, trainingEffect: a.trainingEffect ?? null, insight: a.insight }, reason: null };
       },
     }),
     get_journal_impacts: tool({
@@ -184,12 +186,37 @@ export function coachTools(ctx: QueryCtx, t: Texts = defaultTexts) {
           day: d, asOf: hub.day,
           trainingLoad: fit.trainingLoad,
           vitals: mon.vitals.map((v) => ({ vital: v.label, unit: v.unit, ...num(v.metric, 1), status: v.status, range: v.range })),
+          bloodPressure: mon.bloodPressure?.latest
+            ? {
+                systolic: mon.bloodPressure.latest.systolic,
+                diastolic: mon.bloodPressure.latest.diastolic,
+                pulseBpm: mon.bloodPressure.latest.pulseBpm,
+                day: mon.bloodPressure.latest.day,
+                time: mon.bloodPressure.latest.time,
+                category: mon.bloodPressure.latest.category.label,
+                avg7d: mon.bloodPressure.avg7d,
+                avg30d: mon.bloodPressure.avg30d,
+              }
+            : null,
           illness: mon.illness,
           pulseAge: { value: hub.healthspan.value ? { years: round(hub.healthspan.value.pulseAge, 1), vsActualAge: round(hub.healthspan.value.deltaYears, 1) } : null, reason: hub.healthspan.reason, provisional: hub.healthspan.provisional },
           vo2max: { value: hub.fitness.value ? { vo2max: round(hub.fitness.value.vo2max, 1), category: hub.fitness.value.category } : null, reason: hub.fitness.reason, provisional: hub.fitness.provisional },
           trainingLoadRatio: hub.fitness.value?.acwr ?? null,
+          hrvStatus: fit.analytics?.hrvStatus ?? null,
+          trainingReadiness: fit.analytics?.trainingReadiness ?? null,
+          trainingStatus: fit.analytics?.trainingStatus ?? null,
         };
       },
+    }),
+    get_goals: tool({
+      description: t("tool.get_goals"),
+      inputSchema: z.object({}),
+      execute: async () => getGoals(ctx),
+    }),
+    get_blood_pressure: tool({
+      description: t("tool.get_blood_pressure"),
+      inputSchema: z.object({ day: Day(t("tool.get_blood_pressure.day")) }),
+      execute: async ({ day }) => getBloodPressureSummary(await dayOf(ctx, day), ctx),
     }),
     get_report: tool({
       description: t("tool.get_report"),
