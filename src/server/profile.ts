@@ -17,7 +17,18 @@ export type Profile = {
   timeZone: string;
   /** How clock times are shown. Display only. */
   timeFormat: "24" | "12";
+  /** Blood pressure guideline for classification: ESH 2023 or AHA/ACC 2017. */
+  bpGuideline: "aha" | "esh";
+  /** Exclude nights following illness/alcohol/travel/air_travel journal tags from baselines. */
+  excludeTaggedDays: boolean;
+  /** Optional custom heart-rate zone lower bounds [z1, z2, z3, z4, z5] in bpm. */
+  customHrZones: number[] | null;
 };
+
+export const CustomHrZonesSchema = z
+  .array(z.number().int().min(40).max(230))
+  .length(5)
+  .refine((arr) => arr.every((v, i) => i === 0 || v > arr[i - 1]), "Zone bounds must strictly increase");
 
 /** What onboarding and Settings submit. Ages 13 to 100: under 13 Google accounts are restricted anyway. */
 export const ProfileInput = z.object({
@@ -31,6 +42,9 @@ export const ProfileInput = z.object({
   timeZone: z.string().refine(isTimeZone, "Choose a time zone"),
   /** Omitted on onboarding: 24-hour until Settings changes it. */
   timeFormat: z.enum(["24", "12"]).optional(),
+  bpGuideline: z.enum(["aha", "esh"]).optional(),
+  excludeTaggedDays: z.boolean().optional(),
+  customHrZones: CustomHrZonesSchema.nullable().optional(),
 });
 export type ProfileInput = z.infer<typeof ProfileInput>;
 
@@ -52,6 +66,9 @@ export async function getProfile(db: Db, userId: number, today = new Date().toIS
     heightCm: height,
     timeZone: row.timeZone,
     timeFormat: row.timeFormat,
+    bpGuideline: row.bpGuideline,
+    excludeTaggedDays: row.excludeTaggedDays,
+    customHrZones: row.customHrZones ?? null,
   };
 }
 
@@ -69,11 +86,32 @@ const googleHeight = async (db: Db, userId: number) => {
  */
 export async function saveProfile(db: Db, userId: number, input: ProfileInput, now = Math.floor(Date.now() / 1000)): Promise<boolean> {
   const timeFormat = input.timeFormat ?? "24";
-  const row = { birthDate: input.birthDate, sex: input.sex, maxHr: input.maxHr, heightCm: input.heightCm, timeZone: input.timeZone, timeFormat, updatedAt: now };
   const [before] = await db.select().from(profile).where(eq(profile.userId, userId));
+  const bpGuideline = input.bpGuideline ?? before?.bpGuideline ?? "esh";
+  const excludeTaggedDays = input.excludeTaggedDays ?? before?.excludeTaggedDays ?? true;
+  const customHrZones = input.customHrZones !== undefined ? input.customHrZones : (before?.customHrZones ?? null);
+  const row = {
+    birthDate: input.birthDate,
+    sex: input.sex,
+    maxHr: input.maxHr,
+    heightCm: input.heightCm,
+    timeZone: input.timeZone,
+    timeFormat,
+    bpGuideline,
+    excludeTaggedDays,
+    customHrZones,
+    updatedAt: now,
+  };
   const scoringSame =
-    !!before && before.birthDate === row.birthDate && before.sex === row.sex && before.maxHr === row.maxHr && before.heightCm === row.heightCm && before.timeZone === row.timeZone;
-  if (scoringSame && before.timeFormat === timeFormat) return false;
+    !!before &&
+    before.birthDate === row.birthDate &&
+    before.sex === row.sex &&
+    before.maxHr === row.maxHr &&
+    before.heightCm === row.heightCm &&
+    before.timeZone === row.timeZone &&
+    before.excludeTaggedDays === row.excludeTaggedDays &&
+    JSON.stringify(before.customHrZones ?? null) === JSON.stringify(row.customHrZones ?? null);
+  if (scoringSame && before.timeFormat === timeFormat && before.bpGuideline === bpGuideline) return false;
   await db.transaction(async (tx) => {
     await tx.insert(profile).values({ userId, ...row }).onConflictDoUpdate({ target: profile.userId, set: row });
     if (!scoringSame) {

@@ -46,7 +46,7 @@ describe("getMonitor measurements", () => {
     // Monthly weigh-ins on day indexes 2, 32, ... 152: the latest is 152, compared with 122.
     expect(m[0].metric.value).toBe(await w(dayAt(152)));
     expect(m[0].average).toBe(await w(dayAt(122)));
-    expect(m[0].caption).toMatch(/^\w{3}, \w{3} \d+$/);
+    expect(m[0].caption).toMatch(/^\w{3}, \w{3} \d+( · trend \d+\.\d kg)?$/);
   });
 
   it("adds blood glucose and core temperature once there is a value, and says no data before the first", async () => {

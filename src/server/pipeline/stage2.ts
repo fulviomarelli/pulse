@@ -48,8 +48,18 @@ export const CHECKPOINT_LAG = 31;
 /** The checkpoint moves forward in steps of this many days; between steps a run replays 31 to 61 days. */
 export const CHECKPOINT_STEP = 30;
 
+const EXCLUDED_BASELINE_TAGS = ["illness", "alcohol", "travel", "air_travel"] as const;
+
 const inputsKey = (data: Data, opts: PipelineOptions) =>
-  JSON.stringify([data.first, opts.timeZone, opts.profile.birthDate, opts.profile.sex, opts.profile.heightCm ?? null, opts.profile.maxHr]);
+  JSON.stringify([
+    data.first,
+    opts.timeZone,
+    opts.profile.birthDate,
+    opts.profile.sex,
+    opts.profile.heightCm ?? null,
+    opts.profile.maxHr,
+    ...(opts.profile.excludeTaggedDays ? [true] : []),
+  ]);
 
 /** The stored checkpoint, when it was taken under the same version and inputs inside this history. */
 async function readCheckpoint(db: Db, data: Data, opts: PipelineOptions): Promise<{ day: string; fold: Fold } | null> {
@@ -155,10 +165,16 @@ export async function stage2(db: Db, data: Data, opts: PipelineOptions, redone: 
     });
 
     // Fold today's nightly values into the baselines (after scoring today).
-    f.hrvB = update(f.hrvB, recovery.inputs.hrv, hrvCfg);
-    f.rhrB = update(f.rhrB, recovery.inputs.rhr, restingHRCfg);
-    f.respB = update(f.respB, recovery.inputs.resp, respCfg);
-    f.skinB = update(f.skinB, d.dm?.nightlyTempC ?? null, skinTempCfg);
+    // When excludeTaggedDays is enabled, a night following illness/alcohol/travel/air_travel is still scored
+    // above, but skipped from baseline folding so transient disruptions do not skew future baselines.
+    const prevDay = addDays(day, -1);
+    const excludeNight = !!opts.profile.excludeTaggedDays && EXCLUDED_BASELINE_TAGS.some((tag) => inputs.tagOn(prevDay, tag));
+    if (!excludeNight) {
+      f.hrvB = update(f.hrvB, recovery.inputs.hrv, hrvCfg);
+      f.rhrB = update(f.rhrB, recovery.inputs.rhr, restingHRCfg);
+      f.respB = update(f.respB, recovery.inputs.resp, respCfg);
+      f.skinB = update(f.skinB, d.dm?.nightlyTempC ?? null, skinTempCfg);
+    }
     f.efforts.push(d.s1.effort);
     f.prevAcwr = trainingLoad.acwr;
     // The state after this day, as the next run will read it back from jsonb.

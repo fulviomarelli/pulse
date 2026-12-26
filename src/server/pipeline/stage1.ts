@@ -9,7 +9,7 @@ import { hrRecovery } from "@/core/scoring/hrRecovery";
 import { sessionRestingHR } from "@/core/scoring/restingHr";
 import { defaultRestingHR, strain } from "@/core/scoring/strain";
 import type { BaselineState, HrSample } from "@/core/scoring/types";
-import { timeInZone, zones as hrZones } from "@/core/scoring/zones";
+import { customZones, timeInZone, zones as hrZones } from "@/core/scoring/zones";
 import { minuteLoad } from "@/core/algorithms/energyBank";
 import { minuteMeanHr, stress } from "@/core/algorithms/stress";
 import { BATCH_DAYS, type Data, type Exercise, r1, round, type Session, sha, touching, upsertSeries } from "./data";
@@ -27,6 +27,7 @@ function stage1Key(data: Data, day: string, opts: PipelineOptions) {
       SCORING_VERSION,
       opts.timeZone, // the day's bounds come from it
       opts.profile.maxHr,
+      ...(opts.profile.customHrZones?.length === 5 ? [opts.profile.customHrZones] : []),
       data.metrics.get(day)?.rhrBpm ?? null,
       main ? [main.id, main.startTs, main.endTs] : null,
       touching(data.sessions, lo, hi).map((s) => [s.id, s.startTs, s.endTs, s.isMain]),
@@ -129,8 +130,11 @@ function stage1Day(
   // Google's daily resting HR first; Pulse's sleep-session estimate only on days Google has none.
   const dailyRhr = data.metrics.get(day)?.rhrBpm ?? null;
   const restingHr = dailyRhr ?? sessionRhr ?? defaultRestingHR;
-  // Five zones on heart-rate reserve from the day's resting HR, the same zones Strain counts.
-  const zoneSet = hrZones(restingHr, maxHr);
+  // Five zones: custom bounds when set in Settings, else heart-rate reserve from resting & max HR.
+  const zoneSet =
+    opts.profile.customHrZones?.length === 5
+      ? customZones(opts.profile.customHrZones, restingHr, maxHr)
+      : hrZones(restingHr, maxHr);
   const tiz = (xs: HrSample[]) => timeInZone(xs, zoneSet);
 
   const dayTiz = tiz(dayHr);

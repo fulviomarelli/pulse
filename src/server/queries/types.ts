@@ -228,6 +228,30 @@ export type ActivityVM = {
   steps: { value: number; average: number | null } | null;
   /** Cardio and muscular shares of the strain (0-1). Always null until a source estimates muscular load. */
   split: { cardio: number; muscular: number } | null;
+  /** Extended Google Health workout summary (active duration, avg HR, steps, AZM, zones, splits) + HC telemetry. */
+  extended?: {
+    activeDurationS: number | null;
+    avgHrBpm: number | null;
+    steps: number | null;
+    azm: number | null;
+    zoneDurations: Record<string, number> | null;
+    splitsCount: number;
+    eventsCount: number;
+    hcSource: string | null;
+    avgPowerW: number | null;
+    maxPowerW: number | null;
+    avgSpeedMps: number | null;
+    avgCadence: number | null;
+    lapsCount: number;
+    routePoints: [number, number][];
+  } | null;
+  trainingEffect?: {
+    aerobicTe: number;
+    label: string;
+    primaryBenefit: string;
+    recoveryHours: number;
+    epoc: number;
+  } | null;
   stats: KeyStat[];
   insight: string | null;
   hr: Metric<HrChart>;
@@ -284,6 +308,15 @@ export type SleepVM = {
   efficiency: Metric<{ pct: number; average: number | null; sd?: number; asleepMin: number; awakeMin: number; wakeEvents: number | null; wakes: { at: number; width: number }[] }>;
   /** Sleep Stress (`FEATURES.sleepStress`): no source yet, so always `no_data` (spec §11 R33). */
   sleepStress: Metric<SleepStressNight>;
+  /** Extra Google Health v4 sleep/night details: short awakenings, breathing per stage, HRV/SpO2 intraday counts. */
+  biometrics?: {
+    shortAwakeningsCount: number;
+    respSleep: { full: number | null; deep: number | null; light: number | null; rem: number | null } | null;
+    hrvIntradayCount: number;
+    hrvIntradayAvg: number | null;
+    spo2IntradayCount: number;
+    spo2IntradayMin: number | null;
+  } | null;
   planner: Metric<SleepPlanVM & { weekdayWake: boolean }>;
 };
 
@@ -384,8 +417,10 @@ export type MonitorVM = {
   illness: { level: string; score: number } | null;
   vitals: Vital[];
   heartRhythm: HeartRhythm;
-  /** Weight and body fat always; blood glucose and core temperature only once the owner has ever had one. */
+  /** Weight and body fat always; blood glucose, core temperature, and HC body composition when recorded. */
   measurements: Measurement[];
+  /** Blood pressure readings up to the selected day (multi-reading per day preserved). */
+  bloodPressure?: import("./bloodPressure").BloodPressureSummaryVM;
 };
 
 /** One ECG reading. `result` is Google's ResultClassification; `label`, `tone` and `explanation` are its copy. */
@@ -401,6 +436,7 @@ export type EcgReading = {
   tone: ChipTone;
   explanation: string;
   avgBpm: number | null;
+  hasWaveform?: boolean;
 };
 
 /** Heart-rhythm records up to the selected day. */
@@ -441,6 +477,12 @@ export type FitnessVM = {
   /** 90 days of CTL ("Fitness"), ATL ("Fatigue") and TSB ("Form"). */
   load: { day: string; ctl: number | null; atl: number | null; tsb: number | null }[];
   loadReason: { reason: ReasonCode; nightsLeft?: number } | null;
+  analytics?: {
+    hrvStatus: import("@/core/algorithms/hrvStatus").HrvStatus;
+    trainingReadiness: import("@/core/algorithms/trainingReadiness").TrainingReadiness | null;
+    trainingStatus: import("@/core/algorithms/trainingStatus").TrainingStatusResult | null;
+    activityCost: import("@/core/algorithms/activityCost").ActivityCostResult;
+  };
 };
 
 // ── Journal ──────────────────────────────────────────────────────────────────
