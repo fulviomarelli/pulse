@@ -594,6 +594,8 @@ export const profile = pgTable("profile", {
   rhrBaselinePolicy: text("rhr_baseline_policy", { enum: ["rolling_7d", "rolling_30d", "manual"] }).notNull().default("rolling_30d"),
   /** Manual resting HR override (bpm) when rhrBaselinePolicy = "manual". */
   manualRhr: integer("manual_rhr"),
+  /** Custom Home module order and hidden list (synced across devices via Edit Home). */
+  homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] } | null>(),
   updatedAt: ts("updated_at").notNull(),
 });
 

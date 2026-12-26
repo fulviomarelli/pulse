@@ -106,6 +106,13 @@
       "when": 1798299593568,
       "tag": "0014_planned_workout_status",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1798300581266,
+      "tag": "0015_home_layout",
+      "breakpoints": true
     }
   ]
 }
