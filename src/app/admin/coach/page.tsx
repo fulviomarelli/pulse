@@ -1,6 +1,7 @@
 import Link from "next/link"
-import { Bot, FileText, Wrench } from "lucide-react"
+import { Bot, FileText, Plug, Wrench } from "lucide-react"
 import { coachTexts, DEFAULTS, maxFor, PLACEHOLDERS, textHistory, TOOL_DOCS, type TextVersion } from "@/server/coach/texts"
+import { getConfig } from "@/server/config"
 import { cn } from "@/lib/utils"
 import { CurrentInViewList } from "../AdminNav"
 import { TextEditor, type TextField } from "../CoachConfig"
@@ -43,6 +44,7 @@ export default async function CoachConfigPage({ searchParams }: { searchParams: 
   const items = [...Object.entries(PROSE).map(([id, p]) => ({ id, label: p.label, icon: FileText })), ...tools.map(([name]) => ({ id: name, label: name, icon: Wrench }))]
   const doc = selected in PROSE ? null : TOOL_DOCS[selected]
   const prose = PROSE[selected as keyof typeof PROSE]
+  const mcpEndpoint = `${getConfig().appUrl ?? ""}/mcp`
 
   return (
     <>
@@ -50,6 +52,25 @@ export default async function CoachConfigPage({ searchParams }: { searchParams: 
         title="AI coach"
         description="How the coach talks and how it describes its tools to the model. Edits apply from the next message for everyone, and every save is kept as a version. What each tool can read is fixed in code."
       />
+      <Panel className="mb-4" title="External agents (MCP)" description="Connect Claude, Cursor, Antigravity, or any MCP-compatible agent using a personal Bearer token.">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-foreground/[0.06]">
+              <Plug className="size-4 text-foreground-secondary" strokeWidth={1.75} />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate font-mono text-[13px] font-medium">{mcpEndpoint}</p>
+              <p className="text-[12px] text-muted-foreground">29 tools · 6 resources · 4 prompts (FastMCP Streamable HTTP)</p>
+            </div>
+          </div>
+          <Link
+            href="/settings?s=source#api-tokens"
+            className="inline-flex h-9 items-center rounded-lg bg-secondary px-3 text-[13px] font-medium text-foreground hover:bg-foreground/[0.08]"
+          >
+            Manage tokens
+          </Link>
+        </div>
+      </Panel>
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-6">
         <nav aria-label="Coach settings" className="min-w-0 rounded-xl bg-card p-2 shadow-card ring-1 ring-border lg:sticky lg:top-20 lg:self-start">
           <CurrentInViewList className="flex scroll-px-2 gap-1 overflow-x-auto [scrollbar-width:none] max-lg:-m-2 max-lg:p-2 max-lg:[mask-image:linear-gradient(to_left,transparent,black_32px)] lg:grid lg:overflow-visible">

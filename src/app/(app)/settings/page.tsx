@@ -41,7 +41,9 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     getLatestAndroidApk(),
   ])
   const now = requestTime()
-  const ingestEndpoint = `${getConfig().appUrl ?? ""}/api/ingest/health-connect`
+  const baseUrl = getConfig().appUrl ?? ""
+  const ingestEndpoint = `${baseUrl}/api/ingest/health-connect`
+  const mcpEndpoint = `${baseUrl}/mcp`
   // Same rule as the admin gate: only a Google instance has an admin panel.
   const admin = getConfig().dataSource === "google" && (await isAdmin(ctx.db, ctx.userId))
   return (
@@ -61,6 +63,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
                 tokens={tokens}
                 now={now}
                 endpoint={ingestEndpoint}
+                mcpEndpoint={mcpEndpoint}
                 androidBuild={
                   androidBuild
                     ? {

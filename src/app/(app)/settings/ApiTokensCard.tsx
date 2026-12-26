@@ -25,11 +25,13 @@ export function ApiTokensCard({
   tokens,
   now,
   endpoint,
+  mcpEndpoint,
   androidBuild = null,
 }: {
   tokens: ApiTokenSummary[]
   now: number
   endpoint: string
+  mcpEndpoint?: string
   androidBuild?: AndroidBuildSummary | null
 }) {
   const router = useRouter()
@@ -87,6 +89,30 @@ export function ApiTokensCard({
               <Download aria-hidden className="size-3.5" /> Download APK
             </a>
           </Button>
+        </div>
+      )}
+
+      {mcpEndpoint && (
+        <div className="mt-3 rounded-xl bg-foreground/[0.04] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-[14px] leading-5 font-semibold">MCP server (FastMCP)</p>
+              <p className={CAPTION}>
+                <code className="rounded bg-muted px-1 py-0.5 text-xs">{mcpEndpoint}</code> · 29 tools · 6 resources · 4 prompts
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => void copy(mcpEndpoint)}>
+              <Copy aria-hidden className="size-3.5" /> Copy URL
+            </Button>
+          </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-[13px] text-foreground-secondary hover:text-foreground">Client JSON config</summary>
+            <pre className="mt-2 overflow-x-auto rounded bg-muted p-2 text-xs">{JSON.stringify(
+              { mcpServers: { pulse: { url: mcpEndpoint, headers: { Authorization: "Bearer pulse_YOUR_TOKEN" } } } },
+              null,
+              2,
+            )}</pre>
+          </details>
         </div>
       )}
 
