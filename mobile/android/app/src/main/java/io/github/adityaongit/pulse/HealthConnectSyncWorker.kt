@@ -32,6 +32,15 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
+data class SyncResult(
+    val ok: Boolean,
+    val bpCount: Int = 0,
+    val bcCount: Int = 0,
+    val exCount: Int = 0,
+    val httpCode: Int = 0,
+    val error: String? = null,
+)
+
 class HealthConnectSyncWorker(
     appContext: Context,
     params: WorkerParameters,
@@ -39,8 +48,8 @@ class HealthConnectSyncWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            val ok = syncOnce(applicationContext)
-            if (ok) Result.success() else Result.retry()
+            val res = syncOnceDetailed(applicationContext)
+            if (res.ok) Result.success() else Result.retry()
         } catch (e: Exception) {
             Log.e(TAG, "Health Connect sync failed: ${e.javaClass.simpleName}")
             Result.retry()
@@ -69,11 +78,33 @@ class HealthConnectSyncWorker(
             )
         }
 
-        suspend fun syncOnce(context: Context, lookbackDays: Long = 30): Boolean {
+        suspend fun syncOnce(context: Context, lookbackDays: Long = 30): Boolean =
+            syncOnceDetailed(context, lookbackDays).ok
+
+        private suspend inline fun <reified T : androidx.health.connect.client.records.Record> safeReadRecords(
+            client: HealthConnectClient,
+            filter: TimeRangeFilter,
+        ): List<T> {
+            return try {
+                client.readRecords(ReadRecordsRequest(T::class, filter)).records
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Skipping ${T::class.simpleName}: missing permission (${e.message})")
+                emptyList()
+            } catch (e: Exception) {
+                Log.w(TAG, "Skipping ${T::class.simpleName}: ${e.javaClass.simpleName}")
+                emptyList()
+            }
+        }
+
+        suspend fun syncOnceDetailed(context: Context, lookbackDays: Long = 30): SyncResult {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val serverUrl = prefs.getString(KEY_SERVER_URL, null)?.trimEnd('/') ?: return false
-            val apiToken = prefs.getString(KEY_API_TOKEN, null) ?: return false
-            if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return false
+            val serverUrl = prefs.getString(KEY_SERVER_URL, null)?.trimEnd('/')
+                ?: return SyncResult(ok = false, error = "Server URL not configured")
+            val apiToken = prefs.getString(KEY_API_TOKEN, null)
+                ?: return SyncResult(ok = false, error = "API token not configured")
+            if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+                return SyncResult(ok = false, error = "Health Connect not available on this device")
+            }
 
             val client = HealthConnectClient.getOrCreate(context)
             val now = Instant.now()
@@ -85,37 +116,46 @@ class HealthConnectSyncWorker(
             }
             val filter = TimeRangeFilter.between(start, now)
 
+            val bp = readBloodPressure(client, filter)
+            val bc = readBodyComposition(client, filter)
+            val ex = readExercises(client, filter)
+
             val payload = JSONObject()
-            payload.put("bloodPressure", readBloodPressure(client, filter))
-            payload.put("bodyComposition", readBodyComposition(client, filter))
-            payload.put("exercises", readExercises(client, filter))
+                .put("bloodPressure", bp)
+                .put("bodyComposition", bc)
+                .put("exercises", ex)
 
             val url = URL("$serverUrl/api/ingest/health-connect")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 30_000
+                readTimeout = 45_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Authorization", "Bearer $apiToken")
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
-                it.write(payload.toString())
+            return try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                    it.write(payload.toString())
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    prefs.edit().putLong(KEY_LAST_SYNC_MS, now.toEpochMilli()).apply()
+                    SyncResult(ok = true, bpCount = bp.length(), bcCount = bc.length(), exCount = ex.length(), httpCode = code)
+                } else {
+                    Log.w(TAG, "Ingest HTTP $code")
+                    SyncResult(ok = false, bpCount = bp.length(), bcCount = bc.length(), exCount = ex.length(), httpCode = code, error = "Server returned HTTP $code")
+                }
+            } catch (e: Exception) {
+                SyncResult(ok = false, error = e.message ?: e.javaClass.simpleName)
+            } finally {
+                conn.disconnect()
             }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) {
-                prefs.edit().putLong(KEY_LAST_SYNC_MS, now.toEpochMilli()).apply()
-                return true
-            }
-            Log.w(TAG, "Ingest HTTP $code")
-            return false
         }
 
         private suspend fun readBloodPressure(client: HealthConnectClient, filter: TimeRangeFilter): JSONArray {
             val arr = JSONArray()
-            val records = client.readRecords(ReadRecordsRequest(BloodPressureRecord::class, filter)).records
-            for (r in records) {
+            for (r in safeReadRecords<BloodPressureRecord>(client, filter)) {
                 arr.put(
                     JSONObject()
                         .put("measuredAt", r.time.epochSecond)
@@ -131,8 +171,7 @@ class HealthConnectSyncWorker(
 
         private suspend fun readBodyComposition(client: HealthConnectClient, filter: TimeRangeFilter): JSONArray {
             val arr = JSONArray()
-            val lean = client.readRecords(ReadRecordsRequest(LeanBodyMassRecord::class, filter)).records
-            for (r in lean) {
+            for (r in safeReadRecords<LeanBodyMassRecord>(client, filter)) {
                 arr.put(
                     JSONObject()
                         .put("measuredAt", r.time.epochSecond)
@@ -140,8 +179,7 @@ class HealthConnectSyncWorker(
                         .put("externalId", r.metadata.id),
                 )
             }
-            val bone = client.readRecords(ReadRecordsRequest(BoneMassRecord::class, filter)).records
-            for (r in bone) {
+            for (r in safeReadRecords<BoneMassRecord>(client, filter)) {
                 arr.put(
                     JSONObject()
                         .put("measuredAt", r.time.epochSecond)
@@ -149,12 +187,8 @@ class HealthConnectSyncWorker(
                         .put("externalId", r.metadata.id),
                 )
             }
-            val water = client.readRecords(ReadRecordsRequest(BodyWaterMassRecord::class, filter)).records
-            val weights = if (water.isNotEmpty()) {
-                client.readRecords(ReadRecordsRequest(WeightRecord::class, filter)).records
-            } else {
-                emptyList()
-            }
+            val water = safeReadRecords<BodyWaterMassRecord>(client, filter)
+            val weights = if (water.isNotEmpty()) safeReadRecords<WeightRecord>(client, filter) else emptyList()
             for (r in water) {
                 val nearest = weights.minByOrNull { kotlin.math.abs(it.time.epochSecond - r.time.epochSecond) }
                 val wKg = nearest?.takeIf { kotlin.math.abs(it.time.epochSecond - r.time.epochSecond) <= 3600 }?.weight?.inKilograms
@@ -175,8 +209,7 @@ class HealthConnectSyncWorker(
 
         private suspend fun readExercises(client: HealthConnectClient, filter: TimeRangeFilter): JSONArray {
             val arr = JSONArray()
-            val sessions = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, filter)).records
-            for (s in sessions) {
+            for (s in safeReadRecords<ExerciseSessionRecord>(client, filter)) {
                 val exFilter = TimeRangeFilter.between(s.startTime, s.endTime)
                 val obj = JSONObject()
                     .put("startTs", s.startTime.epochSecond)
@@ -214,7 +247,7 @@ class HealthConnectSyncWorker(
                 }
 
                 val power = JSONArray()
-                for (p in client.readRecords(ReadRecordsRequest(PowerRecord::class, exFilter)).records) {
+                for (p in safeReadRecords<PowerRecord>(client, exFilter)) {
                     for (sample in p.samples) {
                         power.put(JSONObject().put("ts", sample.time.epochSecond).put("value", sample.power.inWatts))
                     }
@@ -222,7 +255,7 @@ class HealthConnectSyncWorker(
                 if (power.length() > 0) obj.put("power", power)
 
                 val speed = JSONArray()
-                for (sp in client.readRecords(ReadRecordsRequest(SpeedRecord::class, exFilter)).records) {
+                for (sp in safeReadRecords<SpeedRecord>(client, exFilter)) {
                     for (sample in sp.samples) {
                         speed.put(JSONObject().put("ts", sample.time.epochSecond).put("value", sample.speed.inMetersPerSecond))
                     }
@@ -230,12 +263,12 @@ class HealthConnectSyncWorker(
                 if (speed.length() > 0) obj.put("speed", speed)
 
                 val cadence = JSONArray()
-                for (sc in client.readRecords(ReadRecordsRequest(StepsCadenceRecord::class, exFilter)).records) {
+                for (sc in safeReadRecords<StepsCadenceRecord>(client, exFilter)) {
                     for (sample in sc.samples) {
                         cadence.put(JSONObject().put("ts", sample.time.epochSecond).put("value", sample.rate))
                     }
                 }
-                for (cc in client.readRecords(ReadRecordsRequest(CyclingPedalingCadenceRecord::class, exFilter)).records) {
+                for (cc in safeReadRecords<CyclingPedalingCadenceRecord>(client, exFilter)) {
                     for (sample in cc.samples) {
                         cadence.put(JSONObject().put("ts", sample.time.epochSecond).put("value", sample.revolutionsPerMinute))
                     }

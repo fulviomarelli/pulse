@@ -140,8 +140,8 @@ export function ApiTokensCard({
   const syncPhoneNow = async () => {
     setHcBusy("sync")
     try {
-      const res = await callNativeHc<{ ok: boolean; lastSyncMs: number }>("syncNow", { lookbackDays: 180 })
-      if (res.ok) toast.success("Health Connect synced")
+      const res = await callNativeHc<{ ok: boolean; bpCount?: number; bcCount?: number; exCount?: number; lastSyncMs: number }>("syncNow", { lookbackDays: 180 })
+      if (res.ok) toast.success(`Synced: ${res.bpCount ?? 0} BP, ${res.bcCount ?? 0} body, ${res.exCount ?? 0} workouts`)
       await loadNativeStatus()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Sync failed")

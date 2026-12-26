@@ -11,12 +11,11 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
-import androidx.health.connect.client.records.CyclingPedalingCadenceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.SpeedRecord
-import androidx.health.connect.client.records.StepsCadenceRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
@@ -42,8 +41,7 @@ object HealthConnectWebBridge {
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         HealthPermission.getReadPermission(PowerRecord::class),
         HealthPermission.getReadPermission(SpeedRecord::class),
-        HealthPermission.getReadPermission(StepsCadenceRecord::class),
-        HealthPermission.getReadPermission(CyclingPedalingCadenceRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
         HealthPermission.getReadPermission(WeightRecord::class),
     )
 
@@ -185,12 +183,20 @@ object HealthConnectWebBridge {
                 val lookback = payload.optLong("lookbackDays", 180L).coerceIn(1L, 3650L)
                 scope.launch {
                     try {
-                        val ok = HealthConnectSyncWorker.syncOnce(activity, lookback)
-                        if (ok) {
+                        val res = HealthConnectSyncWorker.syncOnceDetailed(activity, lookback)
+                        if (res.ok) {
                             val prefs = activity.getSharedPreferences(HealthConnectSyncWorker.PREFS, Context.MODE_PRIVATE)
-                            replyOk(JSONObject().put("ok", true).put("lastSyncMs", prefs.getLong(HealthConnectSyncWorker.KEY_LAST_SYNC_MS, 0L)))
+                            replyOk(
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("bpCount", res.bpCount)
+                                    .put("bcCount", res.bcCount)
+                                    .put("exCount", res.exCount)
+                                    .put("httpCode", res.httpCode)
+                                    .put("lastSyncMs", prefs.getLong(HealthConnectSyncWorker.KEY_LAST_SYNC_MS, 0L)),
+                            )
                         } else {
-                            replyErr("Sync failed. Check token, Health Connect permissions, and network.")
+                            replyErr(res.error ?: "Sync failed. Check token, Health Connect permissions, and network.")
                         }
                     } catch (e: Exception) {
                         replyErr(e.message ?: e.javaClass.simpleName)
