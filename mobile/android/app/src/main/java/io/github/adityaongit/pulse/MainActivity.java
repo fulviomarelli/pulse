@@ -4,15 +4,23 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.health.connect.client.PermissionController;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
+import java.util.Set;
 
 public class MainActivity extends BridgeActivity {
 
     static final String ACTION_CHANGE_SERVER = "io.github.adityaongit.pulse.CHANGE_SERVER";
+    private ActivityResultLauncher<Set<String>> hcPermLauncher;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        hcPermLauncher = registerForActivityResult(
+            PermissionController.createRequestPermissionResultContract(),
+            HealthConnectWebBridge.INSTANCE::onPermissionResult
+        );
         registerPlugin(PulseServerPlugin.class);
         registerPlugin(HealthConnectSyncPlugin.class);
         HealthConnectSyncWorker.Companion.schedule(this);
@@ -30,8 +38,12 @@ public class MainActivity extends BridgeActivity {
         if (server != null) {
             // Without the origin-scoped message listener, Capacitor falls back to a JavaScript interface every page
             // can call, so the server would reach native plugins. Refuse rather than load it.
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) webView.loadUrl(server);
-            else webView.loadUrl(bridge.getLocalUrl() + "/error.html?reason=webview");
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                HealthConnectWebBridge.INSTANCE.attach(this, webView, server, hcPermLauncher);
+                webView.loadUrl(server);
+            } else {
+                webView.loadUrl(bridge.getLocalUrl() + "/error.html?reason=webview");
+            }
         }
         // Back walks the server's history like the browser; at its start, or on a bundled page, the app goes to the background.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
