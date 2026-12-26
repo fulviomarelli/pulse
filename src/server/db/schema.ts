@@ -840,6 +840,7 @@ export const plannedWorkouts = pgTable(
     expectedRecoveryHours: integer("expected_recovery_hours"),
     fuelingNotes: text("fueling_notes"),
     steps: jsonb("steps").$type<Record<string, unknown>[]>().notNull().default([]),
+    status: text("status", { enum: ["planned", "completed", "skipped"] }).notNull().default("planned"),
     linkedActivityId: text("linked_activity_id"),
     createdAt: ts("created_at").notNull(),
     updatedAt: ts("updated_at").notNull(),

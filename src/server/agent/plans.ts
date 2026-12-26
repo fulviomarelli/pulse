@@ -71,6 +71,7 @@ const PlannedWorkoutSchema = z.object({
   expectedRecoveryHours: z.number().int().min(0).max(168).nullable().optional(),
   fuelingNotes: z.string().max(500).nullable().optional(),
   steps: z.array(StepSchema).default([]),
+  status: z.enum(["planned", "completed", "skipped"]).optional(),
 });
 
 function estimateIntensityBucket(w: { type: string; title: string; steps?: z.infer<typeof StepSchema>[]; targetStrainMin?: number | null; targetStrainMax?: number | null }): "high" | "gray" | "easy" | "strength" | "rest" {
@@ -270,6 +271,7 @@ export async function handleUpsertPlannedWorkouts(rawArgs: unknown, ctx: QueryCt
         expectedRecoveryHours: w.expectedRecoveryHours ?? null,
         fuelingNotes: w.fuelingNotes ?? null,
         steps: w.steps,
+        status: w.status ?? before?.status ?? "planned",
         linkedActivityId: before?.linkedActivityId ?? null,
         createdAt: before?.createdAt ?? nowS,
         updatedAt: nowS,
@@ -364,10 +366,10 @@ export async function handleLinkActivityToPlan(rawArgs: unknown, ctx: QueryCtx) 
       matchedId = pool[0]?.id ?? null;
     }
     if (!matchedId) throw new AgentToolError("No matching activity found for that planned workout", 404, "NOT_FOUND");
-    const after = { ...pw, linkedActivityId: matchedId, updatedAt: Math.floor(Date.now() / 1000) };
+    const after = { ...pw, linkedActivityId: matchedId, status: "completed" as const, updatedAt: Math.floor(Date.now() / 1000) };
     await ctx.db
       .update(plannedWorkouts)
-      .set({ linkedActivityId: matchedId, updatedAt: after.updatedAt })
+      .set({ linkedActivityId: matchedId, status: "completed", updatedAt: after.updatedAt })
       .where(and(eq(plannedWorkouts.userId, ctx.userId), eq(plannedWorkouts.id, pw.id)));
     const mutationId = await recordMutation(ctx, {
       tool: "link_activity_to_plan",
