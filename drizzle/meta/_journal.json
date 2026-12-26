@@ -78,6 +78,20 @@
       "when": 1792398584108,
       "tag": "0010_colossal_xavin",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798277695813,
+      "tag": "0011_pretty_lucky_pierre",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798279197644,
+      "tag": "0012_romantic_oracle",
+      "breakpoints": true
     }
   ]
 }

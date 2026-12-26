@@ -196,13 +196,20 @@ export const dailyMetrics = pgTable(
     day: day("day").notNull(),
     hrvMs: real("hrv_ms"),
     hrvDeepMs: real("hrv_deep_ms"),
+    hrvEntropy: real("hrv_entropy"),
+    nonRemHrBpm: real("non_rem_hr_bpm"),
     rhrBpm: real("rhr_bpm"),
     rhrMethod: text("rhr_method"),
     respBpm: real("resp_bpm"),
     nightlyTempC: real("nightly_temp_c"),
     spo2Pct: real("spo2_pct"),
+    spo2LowPct: real("spo2_low_pct"),
+    spo2HighPct: real("spo2_high_pct"),
+    spo2SdPct: real("spo2_sd_pct"),
     vo2maxDaily: real("vo2max_daily"),
     vo2maxRun: real("vo2max_run"),
+    vo2maxGeneric: real("vo2max_generic"),
+    activityLevel: text("activity_level"),
     steps: integer("steps"),
     calories: real("calories"),
     weightKg: real("weight_kg"),
@@ -241,6 +248,7 @@ export const sleepSessions = pgTable(
     deepMin: integer("deep_min"),
     lightMin: integer("light_min"),
     remMin: integer("rem_min"),
+    shortAwakenings: jsonb("short_awakenings").$type<{ startTs: number; endTs: number; type: string }[]>(),
     source: text("source").notNull(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.id] }), index("sleep_sessions_day").on(t.userId, t.day)],
@@ -274,6 +282,14 @@ export const exercises = pgTable(
     name: text("name"),
     calories: real("calories"),
     distanceM: real("distance_m"),
+    activeDurationS: integer("active_duration_s"),
+    avgHrBpm: real("avg_hr_bpm"),
+    steps: integer("steps"),
+    azm: integer("azm"),
+    zoneDurations: jsonb("zone_durations").$type<Record<string, number>>(),
+    splits: jsonb("splits"),
+    events: jsonb("events"),
+    hcSource: text("hc_source"),
     source: text("source").notNull(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.id] }), index("exercises_day").on(t.userId, t.day)],
@@ -317,10 +333,108 @@ export const healthRecords = pgTable(
     kind: text("kind", { enum: ["ecg", "irn"] }).notNull(),
     ts: ts("ts").notNull(),
     day: day("day").notNull(),
-    /** ECG: classification and average bpm. IRN: alert window count. Never the waveform. */
+    /** ECG: classification and average bpm. IRN: alert window count. */
     data: jsonb("data").notNull(),
+    /** Optional gzipped JSON ECG waveform samples when Google returns them. */
+    waveformGz: bytea("waveform_gz"),
   },
   (t) => [primaryKey({ columns: [t.userId, t.id] }), index("health_records_ts").on(t.userId, t.ts)],
+);
+
+/** Additional Google Health v4 intraday/summary data per local day (HRV intraday, SpO2 intraday, sleep resp, zone kcal, swim lengths, activity levels, basal energy). */
+export const intradayBiometrics = pgTable(
+  "intraday_biometrics",
+  {
+    userId: userId(),
+    day: day("day").notNull(),
+    type: text("type").notNull(),
+    data: jsonb("data").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day, t.type] }), index("intraday_biometrics_type").on(t.userId, t.type, t.day)],
+);
+
+/** Blood pressure readings (manual, CSV, or Health Connect). Multiple readings per day are preserved. */
+export const bloodPressureReadings = pgTable(
+  "blood_pressure_readings",
+  {
+    id: serial("id").primaryKey(),
+    userId: userId(),
+    measuredAt: ts("measured_at").notNull(),
+    day: day("day").notNull(),
+    systolic: integer("systolic").notNull(),
+    diastolic: integer("diastolic").notNull(),
+    pulseBpm: integer("pulse_bpm"),
+    position: text("position"),
+    arm: text("arm"),
+    notes: text("notes"),
+    source: text("source").notNull(),
+    externalId: text("external_id"),
+    createdAt: ts("created_at").notNull(),
+  },
+  (t) => [
+    unique("blood_pressure_dedupe").on(t.userId, t.measuredAt, t.systolic, t.diastolic),
+    index("blood_pressure_day").on(t.userId, t.day, t.measuredAt),
+  ],
+);
+
+/** Advanced body composition readings from Health Connect / smart scales. */
+export const bodyCompositionReadings = pgTable(
+  "body_composition_readings",
+  {
+    id: serial("id").primaryKey(),
+    userId: userId(),
+    measuredAt: ts("measured_at").notNull(),
+    day: day("day").notNull(),
+    leanMassKg: real("lean_mass_kg"),
+    boneMassKg: real("bone_mass_kg"),
+    bodyWaterPct: real("body_water_pct"),
+    source: text("source").notNull(),
+    externalId: text("external_id"),
+    createdAt: ts("created_at").notNull(),
+  },
+  (t) => [
+    unique("body_composition_dedupe").on(t.userId, t.measuredAt, t.source),
+    index("body_composition_day").on(t.userId, t.day, t.measuredAt),
+  ],
+);
+
+/** Non-destructive Health Connect telemetry attached to an exercise (GPS route, laps, power, speed, cadence). */
+export const exerciseTelemetry = pgTable(
+  "exercise_telemetry",
+  {
+    userId: userId(),
+    exerciseId: text("exercise_id").notNull(),
+    routeGz: bytea("route_gz"),
+    lapsJson: jsonb("laps_json"),
+    powerGz: bytea("power_gz"),
+    speedGz: bytea("speed_gz"),
+    cadenceGz: bytea("cadence_gz"),
+    avgPowerW: real("avg_power_w"),
+    maxPowerW: real("max_power_w"),
+    avgSpeedMps: real("avg_speed_mps"),
+    avgCadence: real("avg_cadence"),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.exerciseId] }),
+    foreignKey({ columns: [t.userId, t.exerciseId], foreignColumns: [exercises.userId, exercises.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Per-user Bearer API tokens (SHA-256 hashed) for Android Health Connect sync and personal ingest. */
+export const apiTokens = pgTable(
+  "api_tokens",
+  {
+    id: serial("id").primaryKey(),
+    userId: userId(),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    tokenPrefix: text("token_prefix").notNull(),
+    lastUsedAt: ts("last_used_at"),
+    createdAt: ts("created_at").notNull(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [index("api_tokens_user").on(t.userId)],
 );
 
 /** Home's My Dashboard as the user chose it: the metric keys shown, in `position` order. No rows means the default list. */
@@ -466,6 +580,47 @@ export const profile = pgTable("profile", {
   timeZone: text("time_zone").notNull(),
   /** How clock times are shown. Display only: a change does not recompute scores. */
   timeFormat: text("time_format", { enum: ["24", "12"] }).notNull().default("24"),
+  /** Blood pressure guideline used for classification: ESH 2023 (Europe) or AHA/ACC 2017. */
+  bpGuideline: text("bp_guideline", { enum: ["aha", "esh"] }).notNull().default("esh"),
+  /** Keep nights following illness/alcohol/travel/air_travel tags out of HRV/RHR/resp/skin baselines. */
+  excludeTaggedDays: boolean("exclude_tagged_days").notNull().default(true),
+  /** Optional custom heart-rate zone lower bounds [z1, z2, z3, z4, z5] in bpm; null uses automatic HRR zones. */
+  customHrZones: jsonb("custom_hr_zones").$type<number[] | null>(),
+  updatedAt: ts("updated_at").notNull(),
+});
+
+/** Persistent AI coach memories extracted from chats or edited by the user; injected into instructions. */
+export const coachMemories = pgTable(
+  "coach_memories",
+  {
+    id: text("id").notNull(),
+    userId: userId(),
+    text: text("text").notNull(),
+    category: text("category", { enum: ["condition", "medication", "injury", "goal", "preference", "other"] }).notNull().default("other"),
+    status: text("status", { enum: ["active", "superseded"] }).notNull().default("active"),
+    supersededBy: text("superseded_by"),
+    sourceChat: text("source_chat"),
+    sourceDay: day("source_day").notNull(),
+    expiresDay: day("expires_day"),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.id] }),
+    index("coach_memories_active").on(t.userId, t.status, t.expiresDay),
+  ],
+);
+
+/** Weekly & daily personal targets for Weekly Plan & Goals. */
+export const weeklyGoals = pgTable("weekly_goals", {
+  userId: userId().primaryKey(),
+  sleepHoursTarget: real("sleep_hours_target").notNull().default(7.5),
+  strainTarget: real("strain_target").notNull().default(12),
+  zone13MinTarget: integer("zone13_min_target").notNull().default(150),
+  zone45MinTarget: integer("zone45_min_target").notNull().default(75),
+  strengthMinTarget: integer("strength_min_target").notNull().default(60),
+  stepsDailyTarget: integer("steps_daily_target").notNull().default(8000),
+  caloriesDailyTarget: integer("calories_daily_target"),
   updatedAt: ts("updated_at").notNull(),
 });
 
@@ -569,6 +724,6 @@ export const pushSubscriptions = pgTable(
 /** Tables holding a user's synced Google data and what was computed from it (cleared on a Google account switch). */
 export const SYNCED_TABLES = [
   syncState, rawPayloads, hrDays, stepsDays, dailyMetrics, sleepSegments, sleepSessions, exercises, dailyValues,
-  healthRecords, intradayDirty, dailyScores, intradaySeries, reports, foldCheckpoints,
+  healthRecords, intradayBiometrics, exerciseTelemetry, intradayDirty, dailyScores, intradaySeries, reports, foldCheckpoints,
 ] as const;
 

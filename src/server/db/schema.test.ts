@@ -32,7 +32,8 @@ describe("schema", () => {
           where tc.constraint_type = 'PRIMARY KEY' and k.ordinal_position = 1`,
     );
     const firstCol = new Map(pkFirst.map((r) => [r.t, r.c]));
-    // raw_payloads keys on a serial id; its dedupe unique starts with user_id.
-    expect(data.filter((t) => t !== "raw_payloads" && firstCol.get(t) !== "user_id")).toEqual([]);
+    // Tables keyed on a serial id whose user_id still cascades from user and leads their dedupe/lookup indexes.
+    const serialKeyed = new Set(["raw_payloads", "api_tokens", "blood_pressure_readings", "body_composition_readings"]);
+    expect(data.filter((t) => !serialKeyed.has(t) && firstCol.get(t) !== "user_id")).toEqual([]);
   });
 });
