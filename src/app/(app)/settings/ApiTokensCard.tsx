@@ -2,9 +2,10 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
+import { Copy, Download, KeyRound, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { ago } from "@/lib/format"
+import type { AndroidBuildSummary } from "@/server/androidBuild"
 import { createApiToken, revokeApiToken } from "@/server/actions/apiTokens"
 import { CAPTION } from "@/components/metrics/primitives"
 import { SectionShell } from "@/components/shells/SectionShell"
@@ -20,7 +21,17 @@ export type ApiTokenSummary = {
   revokedAt: number | null
 }
 
-export function ApiTokensCard({ tokens, now, endpoint }: { tokens: ApiTokenSummary[]; now: number; endpoint: string }) {
+export function ApiTokensCard({
+  tokens,
+  now,
+  endpoint,
+  androidBuild = null,
+}: {
+  tokens: ApiTokenSummary[]
+  now: number
+  endpoint: string
+  androidBuild?: AndroidBuildSummary | null
+}) {
   const router = useRouter()
   const [name, setName] = React.useState("")
   const [creating, setCreating] = React.useState(false)
@@ -62,6 +73,22 @@ export function ApiTokensCard({ tokens, now, endpoint }: { tokens: ApiTokenSumma
         Use a Bearer token to sync blood pressure, body composition and workout telemetry from Android Health Connect to{" "}
         <code className="rounded bg-muted px-1 py-0.5 text-xs">{endpoint}</code>.
       </p>
+
+      {androidBuild && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-foreground/[0.04] p-3">
+          <div className="min-w-0">
+            <p className="text-[14px] leading-5 font-semibold">Android app ({androidBuild.variant})</p>
+            <p className={CAPTION}>
+              {(androidBuild.sizeBytes / (1024 * 1024)).toFixed(1)} MB · updated {ago(androidBuild.updatedAt, now)}
+            </p>
+          </div>
+          <Button asChild size="sm" variant="outline">
+            <a href="/api/android/apk" download={androidBuild.filename}>
+              <Download aria-hidden className="size-3.5" /> Download APK
+            </a>
+          </Button>
+        </div>
+      )}
 
       <form onSubmit={(e) => void create(e)} className="mt-4 flex gap-2">
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Android phone" className="flex-1" />

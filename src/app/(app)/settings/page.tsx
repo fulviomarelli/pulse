@@ -1,4 +1,5 @@
 import { connection } from "next/server"
+import { getLatestAndroidApk } from "@/server/androidBuild"
 import { listUserApiTokens } from "@/server/apiTokens"
 import { isAdmin } from "@/server/admin"
 import { getConfig } from "@/server/config"
@@ -29,7 +30,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   await connection()
   const { s } = await searchParams
   const ctx = await userCtx()
-  const [vm, user, avatar, googleEmail, coach, coachState, tokens] = await Promise.all([
+  const [vm, user, avatar, googleEmail, coach, coachState, tokens, androidBuild] = await Promise.all([
     getSettings(ctx),
     currentUser(),
     avatarSrc(ctx.db, ctx.userId),
@@ -37,6 +38,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     coachAccess(ctx.db, ctx.userId),
     coachSetup(ctx.db, ctx.userId),
     listUserApiTokens(ctx.db, ctx.userId),
+    getLatestAndroidApk(),
   ])
   const now = requestTime()
   const ingestEndpoint = `${getConfig().appUrl ?? ""}/api/ingest/health-connect`
@@ -54,7 +56,23 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             vm={vm}
             now={now}
             pushKey={pushPublicKey()}
-            apiTokens={<ApiTokensCard tokens={tokens} now={now} endpoint={ingestEndpoint} />}
+            apiTokens={
+              <ApiTokensCard
+                tokens={tokens}
+                now={now}
+                endpoint={ingestEndpoint}
+                androidBuild={
+                  androidBuild
+                    ? {
+                        filename: androidBuild.filename,
+                        variant: androidBuild.variant,
+                        sizeBytes: androidBuild.sizeBytes,
+                        updatedAt: androidBuild.updatedAt,
+                      }
+                    : null
+                }
+              />
+            }
             preferences={
               <PreferencesCard
                 defaults={{
