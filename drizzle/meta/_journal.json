@@ -92,6 +92,13 @@
       "when": 1798279197644,
       "tag": "0012_romantic_oracle",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798296511864,
+      "tag": "0013_mcp_hub",
+      "breakpoints": true
     }
   ]
 }

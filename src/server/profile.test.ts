@@ -27,6 +27,10 @@ describe("profile", () => {
       bpGuideline: "esh",
       excludeTaggedDays: true,
       customHrZones: null,
+      lthr: null,
+      hrZoneMethod: "hrr",
+      rhrBaselinePolicy: "rolling_30d",
+      manualRhr: null,
     });
     // Birthday not reached yet, age 35: 183.5
     expect((await getProfile(db, USER, "2026-06-14"))!.maxHr).toBe(184);

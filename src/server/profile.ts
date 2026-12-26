@@ -23,6 +23,10 @@ export type Profile = {
   excludeTaggedDays: boolean;
   /** Optional custom heart-rate zone lower bounds [z1, z2, z3, z4, z5] in bpm. */
   customHrZones: number[] | null;
+  lthr?: number | null;
+  hrZoneMethod?: "hrr" | "hrmax" | "lthr" | "custom";
+  rhrBaselinePolicy?: "rolling_7d" | "rolling_30d" | "manual";
+  manualRhr?: number | null;
 };
 
 export const CustomHrZonesSchema = z
@@ -45,6 +49,10 @@ export const ProfileInput = z.object({
   bpGuideline: z.enum(["aha", "esh"]).optional(),
   excludeTaggedDays: z.boolean().optional(),
   customHrZones: CustomHrZonesSchema.nullable().optional(),
+  lthr: z.number().int().min(100).max(220).nullable().optional(),
+  hrZoneMethod: z.enum(["hrr", "hrmax", "lthr", "custom"]).optional(),
+  rhrBaselinePolicy: z.enum(["rolling_7d", "rolling_30d", "manual"]).optional(),
+  manualRhr: z.number().int().min(30).max(120).nullable().optional(),
 });
 export type ProfileInput = z.infer<typeof ProfileInput>;
 
@@ -69,6 +77,10 @@ export async function getProfile(db: Db, userId: number, today = new Date().toIS
     bpGuideline: row.bpGuideline,
     excludeTaggedDays: row.excludeTaggedDays,
     customHrZones: row.customHrZones ?? null,
+    lthr: row.lthr ?? null,
+    hrZoneMethod: row.hrZoneMethod,
+    rhrBaselinePolicy: row.rhrBaselinePolicy,
+    manualRhr: row.manualRhr ?? null,
   };
 }
 
@@ -90,6 +102,10 @@ export async function saveProfile(db: Db, userId: number, input: ProfileInput, n
   const bpGuideline = input.bpGuideline ?? before?.bpGuideline ?? "esh";
   const excludeTaggedDays = input.excludeTaggedDays ?? before?.excludeTaggedDays ?? true;
   const customHrZones = input.customHrZones !== undefined ? input.customHrZones : (before?.customHrZones ?? null);
+  const lthr = input.lthr !== undefined ? input.lthr : (before?.lthr ?? null);
+  const hrZoneMethod = input.hrZoneMethod ?? before?.hrZoneMethod ?? "hrr";
+  const rhrBaselinePolicy = input.rhrBaselinePolicy ?? before?.rhrBaselinePolicy ?? "rolling_30d";
+  const manualRhr = input.manualRhr !== undefined ? input.manualRhr : (before?.manualRhr ?? null);
   const row = {
     birthDate: input.birthDate,
     sex: input.sex,
@@ -100,6 +116,10 @@ export async function saveProfile(db: Db, userId: number, input: ProfileInput, n
     bpGuideline,
     excludeTaggedDays,
     customHrZones,
+    lthr,
+    hrZoneMethod,
+    rhrBaselinePolicy,
+    manualRhr,
     updatedAt: now,
   };
   const scoringSame =
@@ -110,7 +130,11 @@ export async function saveProfile(db: Db, userId: number, input: ProfileInput, n
     before.heightCm === row.heightCm &&
     before.timeZone === row.timeZone &&
     before.excludeTaggedDays === row.excludeTaggedDays &&
-    JSON.stringify(before.customHrZones ?? null) === JSON.stringify(row.customHrZones ?? null);
+    JSON.stringify(before.customHrZones ?? null) === JSON.stringify(row.customHrZones ?? null) &&
+    before.lthr === row.lthr &&
+    before.hrZoneMethod === row.hrZoneMethod &&
+    before.rhrBaselinePolicy === row.rhrBaselinePolicy &&
+    before.manualRhr === row.manualRhr;
   if (scoringSame && before.timeFormat === timeFormat && before.bpGuideline === bpGuideline) return false;
   await db.transaction(async (tx) => {
     await tx.insert(profile).values({ userId, ...row }).onConflictDoUpdate({ target: profile.userId, set: row });

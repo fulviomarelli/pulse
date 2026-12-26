@@ -586,6 +586,14 @@ export const profile = pgTable("profile", {
   excludeTaggedDays: boolean("exclude_tagged_days").notNull().default(true),
   /** Optional custom heart-rate zone lower bounds [z1, z2, z3, z4, z5] in bpm; null uses automatic HRR zones. */
   customHrZones: jsonb("custom_hr_zones").$type<number[] | null>(),
+  /** Optional lactate threshold heart rate (bpm) for LTHR zone calculation. */
+  lthr: integer("lthr"),
+  /** Preferred HR zone calculation method. */
+  hrZoneMethod: text("hr_zone_method", { enum: ["hrr", "hrmax", "lthr", "custom"] }).notNull().default("hrr"),
+  /** Resting HR baseline policy used for zone basis reporting. */
+  rhrBaselinePolicy: text("rhr_baseline_policy", { enum: ["rolling_7d", "rolling_30d", "manual"] }).notNull().default("rolling_30d"),
+  /** Manual resting HR override (bpm) when rhrBaselinePolicy = "manual". */
+  manualRhr: integer("manual_rhr"),
   updatedAt: ts("updated_at").notNull(),
 });
 
@@ -719,6 +727,167 @@ export const pushSubscriptions = pgTable(
     lastSyncAlertDay: day("last_sync_alert_day"),
   },
   (t) => [primaryKey({ columns: [t.userId, t.endpoint] })],
+);
+
+/** Non-destructive overlay for workouts: raw `exercises` rows are never mutated. */
+export const activityOverrides = pgTable(
+  "activity_overrides",
+  {
+    userId: userId(),
+    activityId: text("activity_id").notNull(),
+    hidden: boolean("hidden").notNull().default(false),
+    mergedInto: text("merged_into"),
+    name: text("name"),
+    type: text("type"),
+    excludeFromLoad: boolean("exclude_from_load").notNull().default(false),
+    excludeFromVo2max: boolean("exclude_from_vo2max").notNull().default(false),
+    excludeFromBaseline: boolean("exclude_from_baseline").notNull().default(false),
+    rpe: smallint("rpe"),
+    surface: text("surface"),
+    elevationGainM: real("elevation_gain_m"),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
+    notes: text("notes"),
+    reason: text("reason"),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.activityId] }), index("activity_overrides_merged").on(t.userId, t.mergedInto)],
+);
+
+/** Non-destructive quality/exclusion flags for daily or range biometric points. */
+export const dataPointFlags = pgTable(
+  "data_point_flags",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    entityType: text("entity_type").notNull(),
+    day: day("day").notNull(),
+    endDay: day("end_day"),
+    flag: text("flag").notNull(),
+    reason: text("reason"),
+    createdAt: ts("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] }), index("data_point_flags_day").on(t.userId, t.entityType, t.day)],
+);
+
+/** Reversible audit log for every MCP mutation (supports rollback via revert_mutation). */
+export const mcpAuditLog = pgTable(
+  "mcp_audit_log",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    ts: ts("ts").notNull(),
+    actor: text("actor").notNull().default("mcp"),
+    tool: text("tool").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id").notNull(),
+    before: jsonb("before"),
+    after: jsonb("after"),
+    reason: text("reason"),
+    reverted: boolean("reverted").notNull().default(false),
+    revertedAt: ts("reverted_at"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] }), index("mcp_audit_log_ts").on(t.userId, t.ts)],
+);
+
+/** Idempotency keys for MCP write operations. */
+export const mcpIdempotency = pgTable(
+  "mcp_idempotency",
+  {
+    userId: userId(),
+    key: text("key").notNull(),
+    tool: text("tool").notNull(),
+    response: jsonb("response").notNull(),
+    createdAt: ts("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.key] })],
+);
+
+/** Structured training plans / mesocycles with phases and constraints. */
+export const trainingPlans = pgTable(
+  "training_plans",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    name: text("name").notNull(),
+    goal: text("goal").notNull(),
+    startDay: day("start_day").notNull(),
+    endDay: day("end_day").notNull(),
+    status: text("status", { enum: ["draft", "active", "paused", "completed", "archived"] }).notNull().default("draft"),
+    constraints: jsonb("constraints").$type<Record<string, unknown>>().notNull().default({}),
+    phases: jsonb("phases").$type<Record<string, unknown>[]>().notNull().default([]),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] }), index("training_plans_status").on(t.userId, t.status, t.startDay)],
+);
+
+/** Structured planned workouts with interval steps and optional link to actual activities. */
+export const plannedWorkouts = pgTable(
+  "planned_workouts",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    planId: text("plan_id"),
+    day: day("day").notNull(),
+    window: text("window", { enum: ["morning", "midday", "evening", "any"] }).notNull().default("any"),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    priority: text("priority", { enum: ["key", "support", "optional"] }).notNull().default("support"),
+    targetDurationMin: integer("target_duration_min"),
+    targetDistanceKm: real("target_distance_km"),
+    targetStrainMin: real("target_strain_min"),
+    targetStrainMax: real("target_strain_max"),
+    expectedRecoveryHours: integer("expected_recovery_hours"),
+    fuelingNotes: text("fueling_notes"),
+    steps: jsonb("steps").$type<Record<string, unknown>[]>().notNull().default([]),
+    linkedActivityId: text("linked_activity_id"),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.id] }),
+    index("planned_workouts_day").on(t.userId, t.day),
+    foreignKey({ columns: [t.userId, t.planId], foreignColumns: [trainingPlans.userId, trainingPlans.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Structured injury tracker consumed by validate_plan guardrails. */
+export const injuries = pgTable(
+  "injuries",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    area: text("area").notNull(),
+    severity: smallint("severity").notNull(),
+    onsetDay: day("onset_day").notNull(),
+    status: text("status", { enum: ["active", "recovering", "resolved"] }).notNull().default("active"),
+    painTriggers: jsonb("pain_triggers").$type<string[]>().notNull().default([]),
+    loadRestrictions: jsonb("load_restrictions").$type<string[]>().notNull().default([]),
+    notes: text("notes"),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] }), index("injuries_status").on(t.userId, t.status)],
+);
+
+/** Persisted agent/user analysis reports (workout reviews, weekly/block retrospectives). */
+export const savedReports = pgTable(
+  "saved_reports",
+  {
+    userId: userId(),
+    id: text("id").notNull(),
+    kind: text("kind", { enum: ["workout_review", "week", "month", "block", "custom"] }).notNull().default("custom"),
+    title: text("title").notNull(),
+    periodStart: day("period_start").notNull(),
+    periodEnd: day("period_end").notNull(),
+    linkedActivityIds: jsonb("linked_activity_ids").$type<string[]>().notNull().default([]),
+    linkedPlanId: text("linked_plan_id"),
+    markdown: text("markdown").notNull(),
+    structuredSummary: jsonb("structured_summary").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] }), index("saved_reports_period").on(t.userId, t.kind, t.periodEnd)],
 );
 
 /** Tables holding a user's synced Google data and what was computed from it (cleared on a Google account switch). */
