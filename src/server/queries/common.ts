@@ -3,7 +3,7 @@ import type { ExtraKey } from "@/lib/extraMetrics";
 import { getConfig } from "../config";
 import { and, eq, gte, lte, min } from "drizzle-orm";
 import { type Db, getDb } from "../db";
-import { dailyMetrics, dailyScores, dailyValues, exercises, intradaySeries } from "../db/schema";
+import { activityOverrides, dailyMetrics, dailyScores, dailyValues, exercises, intradaySeries } from "../db/schema";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { currentUser } from "../auth";
@@ -297,13 +297,35 @@ export const ACTIVITY_NAME: Record<ActivityKind, string> = {
 
 export type ExerciseRow = { id: string; day: string; startTs: number; endTs: number; type: string; name: string | null; calories: number | null; distanceM: number | null };
 
-export function exercisesBetween(ctx: QueryCtx, from: string, to: string): Promise<ExerciseRow[]> {
+export async function exercisesBetween(ctx: QueryCtx, from: string, to: string): Promise<ExerciseRow[]> {
   const e = exercises;
-  return ctx.db
-    .select({ id: e.id, day: e.day, startTs: e.startTs, endTs: e.endTs, type: e.type, name: e.name, calories: e.calories, distanceM: e.distanceM })
+  const o = activityOverrides;
+  const list = await ctx.db
+    .select({
+      id: e.id,
+      day: e.day,
+      startTs: e.startTs,
+      endTs: e.endTs,
+      type: e.type,
+      name: e.name,
+      calories: e.calories,
+      distanceM: e.distanceM,
+      hidden: o.hidden,
+      mergedInto: o.mergedInto,
+      overrideType: o.type,
+      overrideName: o.name,
+    })
     .from(e)
+    .leftJoin(o, and(eq(o.userId, e.userId), eq(o.activityId, e.id)))
     .where(and(eq(e.userId, ctx.userId), gte(e.day, from), lte(e.day, to)))
     .orderBy(e.startTs, e.id);
+  return list
+    .filter((r) => !r.hidden && !r.mergedInto)
+    .map(({ hidden: _h, mergedInto: _m, overrideType, overrideName, ...base }) => ({
+      ...base,
+      type: overrideType ?? base.type,
+      name: overrideName ?? base.name,
+    }));
 }
 
 export function activityItem(e: ExerciseRow, row: DayRow | undefined): Extract<TimelineItem, { kind: "activity" }> {
