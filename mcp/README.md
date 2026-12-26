@@ -1,6 +1,11 @@
 # Pulse FastMCP Server
 
-Model Context Protocol server built with [`PrefectHQ/fastmcp`](https://github.com/PrefectHQ/fastmcp) exposing **29 tools**, **6 resources**, and **4 prompts** backed by your Pulse instance.
+Model Context Protocol server built with [`PrefectHQ/fastmcp`](https://github.com/PrefectHQ/fastmcp) exposing **63 tools**, **8 resources**, and **4 prompts** backed by your Pulse instance.
+
+## Architecture
+- Raw Google Health / Health Connect rows are **never mutated**.
+- Deduplication, hiding, renaming, exclusions, and overrides use reversible overlay tables (`activity_overrides`, `data_point_flags`) backed by `mcp_audit_log` (`list_mutations` / `revert_mutation`) and `mcp_idempotency`.
+- Destructive and bulk operations default to `dryRun: true`.
 
 ## Authentication
 Generate a Bearer token (`pulse_...`) in Pulse **Settings › Data source › Health Connect & API tokens**.
@@ -20,10 +25,4 @@ Generate a Bearer token (`pulse_...`) in Pulse **Settings › Data source › He
     }
   }
 }
-```
-
-## Local stdio
-```bash
-pip install -r mcp/requirements.txt
-PULSE_API_URL=https://health.fulviomarelli.com PULSE_API_TOKEN=pulse_YOUR_TOKEN python mcp/server.py --stdio
 ```

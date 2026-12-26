@@ -98,7 +98,7 @@ export function ApiTokensCard({
             <div className="min-w-0 flex-1">
               <p className="text-[14px] leading-5 font-semibold">MCP server (FastMCP)</p>
               <p className={CAPTION}>
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">{mcpEndpoint}</code> · 29 tools · 6 resources · 4 prompts
+                <code className="rounded bg-muted px-1 py-0.5 text-xs">{mcpEndpoint}</code> · 63 tools · 8 resources · 4 prompts
               </p>
             </div>
             <Button size="sm" variant="outline" onClick={() => void copy(mcpEndpoint)}>
