@@ -24,6 +24,7 @@ const CORE = [
   { key: "steps", label: "Steps", group: "activity" },
   { key: "spo2", label: "Blood oxygen", group: "vitals" },
   { key: "skin", label: "Skin temperature", group: "vitals" },
+  { key: "blood_pressure", label: "Blood pressure", group: "vitals" },
 ] as const
 
 /**

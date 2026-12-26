@@ -1,5 +1,12 @@
 import { and, desc, eq, gte, lte } from "drizzle-orm";
-import { bloodPressureBadge, type BpGuideline } from "@/core/scoring/bloodPressure";
+import {
+  bloodPressureBadge,
+  BP_CATEGORIES,
+  BP_CATEGORY_META,
+  classifyBloodPressure as classifyBpKey,
+  type BloodPressureCategory,
+  type BpGuideline,
+} from "@/core/scoring/bloodPressure";
 import { bloodPressureReadings, bodyCompositionReadings } from "../db/schema";
 import { addDays, wall } from "../time";
 import { ms, type QueryCtx } from "./common";
@@ -105,4 +112,88 @@ export async function getBloodPressureRange(fromDay: string, toDay: string, ctx:
     .from(b)
     .where(and(eq(b.userId, ctx.userId), gte(b.day, fromDay), lte(b.day, toDay)))
     .orderBy(desc(b.measuredAt));
+}
+
+export type BloodPressureHistoryPoint = {
+  day: string;
+  systolic: number;
+  diastolic: number;
+  count: number;
+  category: BloodPressureCategory;
+};
+
+export type BloodPressureDetailVM = {
+  summary: BloodPressureSummaryVM;
+  guideline: BpGuideline;
+  dayStats: {
+    avgSystolic: number;
+    avgDiastolic: number;
+    minSystolic: number;
+    maxSystolic: number;
+    minDiastolic: number;
+    maxDiastolic: number;
+    count: number;
+  } | null;
+  history: BloodPressureHistoryPoint[];
+  distribution30d: { category: BloodPressureCategory; label: string; tone: ChipTone; count: number; pct: number }[];
+};
+
+export async function getBloodPressureDetail(day: string, ctx: QueryCtx): Promise<BloodPressureDetailVM> {
+  const guideline = ctx.profile.bpGuideline;
+  const fromYear = addDays(day, -364);
+  const d30 = addDays(day, -29);
+  const [summary, rows] = await Promise.all([
+    getBloodPressureSummary(day, ctx),
+    getBloodPressureRange(fromYear, day, ctx),
+  ]);
+
+  const byDay = new Map<string, { sys: number[]; dia: number[] }>();
+  for (const r of rows) {
+    const bucket = byDay.get(r.day) ?? { sys: [], dia: [] };
+    bucket.sys.push(r.systolic);
+    bucket.dia.push(r.diastolic);
+    byDay.set(r.day, bucket);
+  }
+
+  const history: BloodPressureHistoryPoint[] = [...byDay.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([d, b]) => {
+      const systolic = Math.round(b.sys.reduce((s, v) => s + v, 0) / b.sys.length);
+      const diastolic = Math.round(b.dia.reduce((s, v) => s + v, 0) / b.dia.length);
+      return { day: d, systolic, diastolic, count: b.sys.length, category: classifyBpKey(systolic, diastolic, guideline) };
+    });
+
+  const dayRows = rows.filter((r) => r.day === day);
+  const dayStats = dayRows.length
+    ? {
+        avgSystolic: Math.round(dayRows.reduce((s, r) => s + r.systolic, 0) / dayRows.length),
+        avgDiastolic: Math.round(dayRows.reduce((s, r) => s + r.diastolic, 0) / dayRows.length),
+        minSystolic: Math.min(...dayRows.map((r) => r.systolic)),
+        maxSystolic: Math.max(...dayRows.map((r) => r.systolic)),
+        minDiastolic: Math.min(...dayRows.map((r) => r.diastolic)),
+        maxDiastolic: Math.max(...dayRows.map((r) => r.diastolic)),
+        count: dayRows.length,
+      }
+    : null;
+
+  const recent30 = rows.filter((r) => r.day >= d30);
+  const counts = new Map<BloodPressureCategory, number>();
+  for (const r of recent30) {
+    const c = classifyBpKey(r.systolic, r.diastolic, guideline);
+    counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  const total30 = recent30.length;
+  const distribution30d = BP_CATEGORIES[guideline].map((cat) => {
+    const count = counts.get(cat) ?? 0;
+    const meta = BP_CATEGORY_META[cat];
+    return {
+      category: cat,
+      label: meta.label,
+      tone: meta.tone,
+      count,
+      pct: total30 > 0 ? Math.round((count / total30) * 100) : 0,
+    };
+  });
+
+  return { summary, guideline, dayStats, history, distribution30d };
 }

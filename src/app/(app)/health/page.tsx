@@ -5,7 +5,8 @@ import { FEATURES } from "@/lib/features"
 import { cn } from "@/lib/utils"
 import { formatValue, hmm } from "@/lib/format"
 import type { ChipTone } from "@/lib/bands"
-import { userCtx } from "@/server/queries/common"
+import { getBloodPressureSummary } from "@/server/queries/bloodPressure"
+import { todayOf, userCtx } from "@/server/queries/common"
 import { getHealthHub } from "@/server/queries/health"
 import type { HealthHubVM, VitalKey } from "@/server/queries/types"
 import { StressChart } from "@/components/charts/StressChart"
@@ -256,7 +257,8 @@ function HeartRate({ hr }: { hr: HealthHubVM["heartRate"] }) {
 /** Health hub `/health` (spec §7.6): today's values ; each card links to its detail screen. */
 export default async function HealthPage() {
   await connection()
-  const vm = await getHealthHub(await userCtx())
+  const ctx = await userCtx()
+  const [vm, bp] = await Promise.all([getHealthHub(ctx), getBloodPressureSummary(todayOf(ctx), ctx)])
   return (
     <PageShell title="Health">
       {/* The reference app's order (health-stress-card-upgrade-promo, health-whoop-age-hero, health-monitor-card-labs): Stress Monitor, the age block, then Health Monitor; Pulse's
@@ -268,7 +270,21 @@ export default async function HealthPage() {
         <div className="xl:col-span-2">
           <AgeBlock m={vm.healthspan} />
         </div>
-        {FEATURES.bloodPressure && <BloodPressure />}
+        <SectionShell variant="card" level={2} title="Blood pressure" href="/metric/blood_pressure">
+          {bp.latest ? (
+            <div className="space-y-1.5">
+              <ValueUnit value={`${bp.latest.systolic}/${bp.latest.diastolic}`} unit="mmHg" className={cn(TILE, "block")} />
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusChip tone={bp.latest.category.tone}>{bp.latest.category.label}</StatusChip>
+                <span className={CAPTION}>
+                  {bp.avg7d ? `7d avg ${bp.avg7d.systolic}/${bp.avg7d.diastolic}` : bp.latest.day}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <p className={EMPTY}>No blood pressure readings yet. Tap to log or import CSV.</p>
+          )}
+        </SectionShell>
         <SectionShell variant="card" level={2} title="Health Monitor" info={false} href="/health/monitor">
           <Monitor m={vm.monitor} />
         </SectionShell>

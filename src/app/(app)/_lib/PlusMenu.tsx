@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Camera, Dumbbell, NotebookPen, Plus, Timer, X, type LucideIcon } from "lucide-react"
+import { Camera, Dumbbell, HeartPulse, NotebookPen, Plus, Timer, X, type LucideIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { FEATURES } from "@/lib/features"
 import { cn } from "@/lib/utils"
@@ -9,6 +9,7 @@ import { InfoDialogContent } from "@/components/shells/InfoDialog"
 import { openSheet } from "@/components/shells/SheetTrigger"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, MENU_ITEM, MENU_PANEL } from "@/components/ui/dropdown-menu"
 import { ADD_ACTIVITY_INFO } from "./info"
+import { QuickBpSheet } from "./QuickBpSheet"
 
 type Entry = { key: string; label: string; icon: LucideIcon; shown: boolean; onSelect: () => void }
 
@@ -22,8 +23,10 @@ const GLYPH =
  */
 export function PlusMenu({ label }: { label: string }) {
   const [info, setInfo] = React.useState(false)
+  const [bpOpen, setBpOpen] = React.useState(false)
   const entries: Entry[] = [
     { key: "start", label: "Start activity", icon: Timer, shown: FEATURES.startActivity, onSelect: () => openSheet("start-activity") },
+    { key: "bp", label: "Log blood pressure", icon: HeartPulse, shown: true, onSelect: () => setBpOpen(true) },
     { key: "add", label: "Add activity", icon: Plus, shown: true, onSelect: () => (FEATURES.logActivity ? openSheet("add-activity") : setInfo(true)) },
     { key: "strength", label: "Strength trainer", icon: Dumbbell, shown: FEATURES.strengthTrainer, onSelect: () => openSheet("strength") },
     { key: "journal", label: "Complete your journal", icon: NotebookPen, shown: true, onSelect: () => openSheet("checkin") },
@@ -63,6 +66,7 @@ export function PlusMenu({ label }: { label: string }) {
       <DialogPrimitive.Root open={info} onOpenChange={setInfo}>
         <InfoDialogContent {...ADD_ACTIVITY_INFO} />
       </DialogPrimitive.Root>
+      <QuickBpSheet open={bpOpen} onOpenChange={setBpOpen} />
     </>
   )
 }

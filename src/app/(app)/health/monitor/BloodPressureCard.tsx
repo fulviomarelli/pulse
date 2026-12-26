@@ -1,8 +1,9 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { HeartPulse, Plus, Trash2, Upload } from "lucide-react"
+import { ChartLine, HeartPulse, Plus, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import { DAY, formatDay } from "@/lib/format"
@@ -167,6 +168,11 @@ export function BloodPressureCard({ data }: { data: BloodPressureSummaryVM }) {
             <span className={cn(LABEL, "text-foreground-secondary")}>Blood pressure</span>
           </div>
           <div className="flex shrink-0 gap-1.5">
+            <Button asChild size="sm" variant="ghost">
+              <Link href="/metric/blood_pressure">
+                <ChartLine aria-hidden className="size-3.5" /> Chart
+              </Link>
+            </Button>
             <Button size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
               <Upload aria-hidden className="size-3.5" /> CSV
             </Button>
