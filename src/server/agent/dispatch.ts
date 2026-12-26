@@ -1,28 +1,23 @@
 // Unified agent tool dispatcher bound to one authenticated user's QueryCtx.
-// Reuses existing Pulse query/scoring modules and logging paths with zero duplicated math.
+// Delegates to modular handlers in ./plans, ./analysis, ./hygiene, and ./profileAndLogs.
 import { gunzipSync } from "node:zlib";
-import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { z } from "zod";
-import { CYCLE_SYMPTOMS, FLOWS, MEALS, MOODS, OVULATION_RESULTS, SYMPTOMS, VALENCES } from "@/lib/log";
-import { listUserApiTokens } from "../apiTokens";
+import { CYCLE_SYMPTOMS, MEALS, MOODS, SYMPTOMS, VALENCES } from "@/lib/log";
 import { deleteMemory, listActiveMemories, MEMORY_CATEGORIES, putMemory } from "../coach/memory";
-import { dayDigest, num, sleepDigest, trendDigest } from "../coach/tools";
+import { dayDigest, num } from "../coach/tools";
 import {
   bloodPressureReadings,
   bodyCompositionReadings,
   dailyMetrics,
   exerciseTelemetry,
-  healthRecords,
-  intradayBiometrics,
-  intradaySeries,
   journalEntries,
   journalNotes,
   journalTags,
+  loggedEntries,
   weeklyGoals,
 } from "../db/schema";
 import { logFor } from "../logging";
-import { getActivities } from "../queries/activities";
-import { getActivity } from "../queries/activity";
 import { classifyBloodPressure, getBloodPressureRange, getBloodPressureSummary, getBodyCompositionLatest } from "../queries/bloodPressure";
 import { dayStartOf, firstDay, todayOf, type QueryCtx } from "../queries/common";
 import { getGoals } from "../queries/goals";
@@ -31,22 +26,58 @@ import { getJournalInsights } from "../queries/journal";
 import { DETAIL_KEYS, getMetricDetail, type DetailKey } from "../queries/metric";
 import { getNutrition } from "../queries/nutrition";
 import { getReport } from "../queries/reports";
-import { getMore, getSettings } from "../queries/settings";
-import { TREND_METRICS, type TrendMetricKey } from "../queries/trends";
+import { getMore } from "../queries/settings";
 import { addDays, fromWall, localDay } from "../time";
 import { syncAndWait } from "../worker";
+import {
+  handleAnalyzeIntervals,
+  handleCompareActivities,
+  handleGetActivitiesEnhanced,
+  handleGetActivityEnhanced,
+  handleGetIntradayBiometricsEnhanced,
+  handleGetTrendEnhanced,
+} from "./analysis";
+import { AgentToolError, parseArgs, round, withIdempotency } from "./common";
+import {
+  handleAuditDataQuality,
+  handleCreateManualActivity,
+  handleDeduplicateActivities,
+  handleFlagDataPoint,
+  handleListMutations,
+  handleRevertMutation,
+  handleSetActivityHidden,
+  handleUpdateActivityOverride,
+} from "./hygiene";
+import {
+  handleCreatePlan,
+  handleDeletePlan,
+  handleDeletePlannedWorkout,
+  handleExportWorkout,
+  handleGetPlan,
+  handleGetPlannedWorkouts,
+  handleLinkActivityToPlan,
+  handleListPlans,
+  handleUpdatePlan,
+  handleUpsertPlannedWorkouts,
+  handleValidatePlan,
+} from "./plans";
+import {
+  handleDeleteJournalEntry,
+  handleDeleteLoggedEntry,
+  handleGetSavedReport,
+  handleGetSleepEnhanced,
+  handleGetSyncStatusEnhanced,
+  handleListInjuries,
+  handleListLoggedEntries,
+  handleListReports,
+  handleSaveReport,
+  handleUpdateProfileTrainingParams,
+  handleUpsertInjury,
+  handleUpsertJournalEntry,
+} from "./profileAndLogs";
 
-export class AgentToolError extends Error {
-  constructor(
-    message: string,
-    public status: 400 | 404 | 500 = 400,
-  ) {
-    super(message);
-    this.name = "AgentToolError";
-  }
-}
+export { AgentToolError };
 
-const round = (v: number, dp = 0) => Math.round(v * 10 ** dp) / 10 ** dp;
 // SAFETY: Zod validates non-empty literal tuple keys at runtime before enum dispatch.
 const keys = <T extends readonly (readonly [string, ...unknown[]])[]>(list: T) =>
   list.map((x) => x[0]) as unknown as [T[number][0], ...T[number][0][]];
@@ -75,32 +106,14 @@ function downsample<T>(items: T[] | null, maxPoints: number): T[] | null {
   if (items.length <= maxPoints) return items;
   if (maxPoints === 1) return [items[0]];
   const out: T[] = [];
-  for (let i = 0; i < maxPoints; i++) {
-    const idx = Math.round((i * (items.length - 1)) / (maxPoints - 1));
-    out.push(items[idx]);
-  }
+  for (let i = 0; i < maxPoints; i++) out.push(items[Math.round((i * (items.length - 1)) / (maxPoints - 1))]);
   return out;
 }
 
-function parseArgs<S extends z.ZodType>(schema: S, raw: unknown): z.output<S> {
-  const r = schema.safeParse(raw ?? {});
-  if (!r.success) {
-    const first = r.error.issues[0];
-    throw new AgentToolError(`${first.path.join(".") || "args"}: ${first.message}`, 400);
-  }
-  return r.data;
-}
-
-const RANGE_TO_DAYS: Record<"7d" | "14d" | "30d" | "90d" | "6m" | "1y", number> = {
-  "7d": 7,
-  "14d": 14,
-  "30d": 30,
-  "90d": 90,
-  "6m": 182,
-  "1y": 365,
-};
+const RANGE_TO_DAYS = { "7d": 7, "14d": 14, "30d": 30, "90d": 90, "6m": 182, "1y": 365 } as const;
 
 export const AGENT_TOOL_NAMES = [
+  // Core read & analysis
   "get_profile",
   "get_day",
   "get_sleep",
@@ -110,6 +123,8 @@ export const AGENT_TOOL_NAMES = [
   "get_activities",
   "get_activity",
   "get_activity_telemetry",
+  "analyze_intervals",
+  "compare_activities",
   "get_blood_pressure",
   "get_body_composition",
   "get_intraday_biometrics",
@@ -119,9 +134,46 @@ export const AGENT_TOOL_NAMES = [
   "get_journal_entries",
   "get_report",
   "get_sync_status",
+  // Pillar 1: Plans & structured workouts
+  "create_plan",
+  "update_plan",
+  "get_plan",
+  "list_plans",
+  "delete_plan",
+  "upsert_planned_workouts",
+  "get_planned_workouts",
+  "delete_planned_workout",
+  "link_activity_to_plan",
+  "validate_plan",
+  "export_workout",
+  // Pillar 3: Data hygiene & audit
+  "audit_data_quality",
+  "deduplicate_activities",
+  "merge_activities",
+  "update_activity_override",
+  "hide_activity",
+  "restore_activity",
+  "flag_data_point",
+  "list_mutations",
+  "revert_mutation",
+  "create_manual_activity",
+  // Pillar 4: Profile, journal, injuries, reports, logs
+  "update_profile_training_params",
+  "log_journal_entry",
+  "update_journal_entry",
+  "delete_journal_entry",
+  "upsert_injury",
+  "list_injuries",
+  "save_report",
+  "list_reports",
+  "get_saved_report",
+  "list_logged_entries",
+  "delete_logged_entry",
+  // Memories
   "list_memories",
   "save_memory",
   "delete_memory",
+  // Direct writes & sync
   "log_blood_pressure",
   "log_water",
   "log_food",
@@ -136,6 +188,7 @@ export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
 export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: QueryCtx): Promise<unknown> {
   switch (tool) {
+    // ── Core reads ───────────────────────────────────────────────────────────
     case "get_profile": {
       const p = ctx.profile;
       const today = todayOf(ctx);
@@ -145,6 +198,10 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
         sex: p.sex,
         maxHr: p.maxHr,
         maxHrSource: p.maxHrSource,
+        lthr: p.lthr ?? null,
+        hrZoneMethod: p.hrZoneMethod ?? "hrr",
+        rhrBaselinePolicy: p.rhrBaselinePolicy ?? "rolling_30d",
+        manualRhr: p.manualRhr ?? null,
         heightCm: p.heightCm,
         timeZone: ctx.timeZone,
         bpGuideline: p.bpGuideline,
@@ -161,10 +218,8 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       return dayDigest(ctx, await resolveDay(ctx, day));
     }
 
-    case "get_sleep": {
-      const { day } = parseArgs(z.object({ day: DayOpt }), rawArgs);
-      return sleepDigest(ctx, await resolveDay(ctx, day));
-    }
+    case "get_sleep":
+      return handleGetSleepEnhanced(rawArgs, ctx);
 
     case "get_health": {
       const { day } = parseArgs(z.object({ day: DayOpt }), rawArgs);
@@ -206,17 +261,8 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       };
     }
 
-    case "get_trend": {
-      const { metric, start, end } = parseArgs(
-        z.object({
-          metric: z.enum(TREND_METRICS.map((m) => m.key) as [TrendMetricKey, ...TrendMetricKey[]]),
-          start: DayOpt,
-          end: DayOpt,
-        }),
-        rawArgs,
-      );
-      return trendDigest(ctx, metric, start, end);
-    }
+    case "get_trend":
+      return handleGetTrendEnhanced(rawArgs, ctx);
 
     case "get_metric_detail": {
       const { key, range, day } = parseArgs(
@@ -230,7 +276,6 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       );
       const d = await resolveDay(ctx, day);
       const vm = await getMetricDetail(key, d, ctx);
-      const nDays = RANGE_TO_DAYS[range];
       return {
         key: vm.key,
         label: vm.label,
@@ -243,58 +288,26 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
         value: vm.value,
         valueDay: vm.valueDay,
         ranges: vm.ranges,
-        points: vm.history.value ? vm.history.value.slice(-nDays) : [],
+        points: vm.history.value ? vm.history.value.slice(-RANGE_TO_DAYS[range]) : [],
       };
     }
 
-    case "get_activities": {
-      const { days, limit } = parseArgs(
-        z.object({
-          days: z.number().int().min(1).max(90).default(14),
-          limit: z.number().int().min(1).max(50).default(50),
-        }),
-        rawArgs,
-      );
-      const a = await getActivities(days, ctx);
-      const all = a.groups.flatMap((g) =>
-        g.items.map((i) => ({
-          id: i.id,
-          day: g.day,
-          name: i.name,
-          minutes: Math.round((i.end - i.start) / 60_000),
-          strain: num(i.strain, 1),
-          distanceKm: i.distanceKm === null ? null : round(i.distanceKm, 2),
-        })),
-      );
-      return { start: addDays(a.today, -(days - 1)), end: a.today, total: all.length, truncated: all.length > limit, workouts: all.slice(0, limit) };
-    }
+    case "get_activities":
+      return handleGetActivitiesEnhanced(rawArgs, ctx);
 
-    case "get_activity": {
-      const { id } = parseArgs(z.object({ id: z.string().min(1).max(100) }), rawArgs);
-      const a = await getActivity(id, ctx);
-      if (!a || a.day > todayOf(ctx)) return { workout: null, reason: "no_data" as const };
-      return {
-        workout: {
-          id: a.id,
-          day: a.day,
-          name: a.name,
-          minutes: Math.round((a.end - a.start) / 60_000),
-          strain: num(a.strain, 1),
-          stats: a.stats.map((v) => ({ label: v.label, unit: v.unit ?? null, ...num(v.metric, 1), baseline: v.average })),
-          zones: a.zones,
-          zoneNote: a.zoneNote,
-          hrRecovery: a.hrr,
-          trainingEffect: a.trainingEffect ?? null,
-          insight: a.insight,
-        },
-        reason: null,
-      };
-    }
+    case "get_activity":
+      return handleGetActivityEnhanced(rawArgs, ctx);
+
+    case "analyze_intervals":
+      return handleAnalyzeIntervals(rawArgs, ctx);
+
+    case "compare_activities":
+      return handleCompareActivities(rawArgs, ctx);
 
     case "get_activity_telemetry": {
       const { id, includeSeries, maxPoints } = parseArgs(
         z.object({
-          id: z.string().min(1).max(100),
+          id: z.string().min(1).max(150),
           includeSeries: z.boolean().default(true),
           maxPoints: z.number().int().min(10).max(1000).default(200),
         }),
@@ -317,12 +330,7 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
           avgSpeedMps: row.avgSpeedMps,
           avgCadence: row.avgCadence,
           laps: row.lapsJson ?? null,
-          counts: {
-            route: route?.length ?? 0,
-            power: power?.length ?? 0,
-            speed: speed?.length ?? 0,
-            cadence: cadence?.length ?? 0,
-          },
+          counts: { route: route?.length ?? 0, power: power?.length ?? 0, speed: speed?.length ?? 0, cadence: cadence?.length ?? 0 },
           ...(includeSeries && {
             route: downsample(route, maxPoints),
             power: downsample(power, maxPoints),
@@ -365,10 +373,7 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
     }
 
     case "get_body_composition": {
-      const { day, limit } = parseArgs(
-        z.object({ day: DayOpt, limit: z.number().int().min(1).max(100).default(30) }),
-        rawArgs,
-      );
+      const { day, limit } = parseArgs(z.object({ day: DayOpt, limit: z.number().int().min(1).max(100).default(30) }), rawArgs);
       const d = await resolveDay(ctx, day);
       const [latest, readings, weightRows] = await Promise.all([
         getBodyCompositionLatest(d, ctx),
@@ -388,67 +393,21 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       return {
         asOf: d,
         latest,
-        readings: readings.map((r) => ({
-          id: r.id,
-          day: r.day,
-          measuredAt: r.measuredAt,
-          leanMassKg: r.leanMassKg,
-          boneMassKg: r.boneMassKg,
-          bodyWaterPct: r.bodyWaterPct,
-          source: r.source,
-        })),
+        readings: readings.map((r) => ({ id: r.id, day: r.day, measuredAt: r.measuredAt, leanMassKg: r.leanMassKg, boneMassKg: r.boneMassKg, bodyWaterPct: r.bodyWaterPct, source: r.source })),
         weightHistory: weightRows.filter((w) => w.weightKg !== null || w.bodyFatPct !== null),
       };
     }
 
-    case "get_intraday_biometrics": {
-      const { day, types, includeWaveform } = parseArgs(
-        z.object({
-          day: DayOpt,
-          types: z.array(z.string().min(1).max(50)).optional(),
-          includeWaveform: z.boolean().default(false),
-        }),
-        rawArgs,
-      );
-      const d = await resolveDay(ctx, day);
-      const bioWhere = types?.length
-        ? and(eq(intradayBiometrics.userId, ctx.userId), eq(intradayBiometrics.day, d), inArray(intradayBiometrics.type, types))
-        : and(eq(intradayBiometrics.userId, ctx.userId), eq(intradayBiometrics.day, d));
-      const seriesWhere = types?.length
-        ? and(eq(intradaySeries.userId, ctx.userId), eq(intradaySeries.day, d), inArray(intradaySeries.kind, types))
-        : and(eq(intradaySeries.userId, ctx.userId), eq(intradaySeries.day, d));
-      const [bios, series, records] = await Promise.all([
-        ctx.db.select().from(intradayBiometrics).where(bioWhere),
-        ctx.db.select().from(intradaySeries).where(seriesWhere),
-        ctx.db
-          .select()
-          .from(healthRecords)
-          .where(and(eq(healthRecords.userId, ctx.userId), eq(healthRecords.day, d)))
-          .orderBy(desc(healthRecords.ts)),
-      ]);
-      return {
-        day: d,
-        biometrics: Object.fromEntries(bios.map((b) => [b.type, b.data])),
-        series: Object.fromEntries(series.map((s) => [s.kind, s.data])),
-        heartRhythmRecords: records.map((r) => ({
-          id: r.id,
-          kind: r.kind,
-          ts: r.ts,
-          day: r.day,
-          data: r.data,
-          ...(includeWaveform && r.waveformGz ? { waveform: parseJsonGz<unknown>(r.waveformGz) } : {}),
-        })),
-      };
-    }
+    case "get_intraday_biometrics":
+      return handleGetIntradayBiometricsEnhanced(rawArgs, ctx);
 
     case "get_nutrition": {
       const { day } = parseArgs(z.object({ day: DayOpt }), rawArgs);
       return getNutrition(ctx, await resolveDay(ctx, day));
     }
 
-    case "get_goals": {
+    case "get_goals":
       return getGoals(ctx);
-    }
 
     case "get_journal_impacts": {
       const { outcome } = parseArgs(z.object({ outcome: z.enum(["recovery", "hrv", "sleep"]).default("recovery") }), rawArgs);
@@ -456,17 +415,7 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       return {
         outcome,
         unit: j.unit,
-        effects: j.items.map((i) => ({
-          key: i.key,
-          behaviour: i.label,
-          effect: i.effect,
-          confidenceInterval: i.ci ?? null,
-          delta: round(i.delta, 1),
-          withAvg: i.avgWith,
-          withoutAvg: i.avgWithout,
-          yesDays: i.yes,
-          noDays: i.no,
-        })),
+        effects: j.items.map((i) => ({ key: i.key, behaviour: i.label, effect: i.effect, confidenceInterval: i.ci ?? null, delta: round(i.delta, 1), withAvg: i.avgWith, withoutAvg: i.avgWithout, yesDays: i.yes, noDays: i.no })),
         needsMoreData: j.needsMore.map((n) => ({ behaviour: n.label, yesDays: n.yes, noDays: n.no })),
       };
     }
@@ -476,14 +425,8 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       const end = await resolveDay(ctx, to);
       const start = from ?? addDays(end, -13);
       const [entries, notes, tags] = await Promise.all([
-        ctx.db
-          .select()
-          .from(journalEntries)
-          .where(and(eq(journalEntries.userId, ctx.userId), gte(journalEntries.day, start), lte(journalEntries.day, end))),
-        ctx.db
-          .select()
-          .from(journalNotes)
-          .where(and(eq(journalNotes.userId, ctx.userId), gte(journalNotes.day, start), lte(journalNotes.day, end))),
+        ctx.db.select().from(journalEntries).where(and(eq(journalEntries.userId, ctx.userId), gte(journalEntries.day, start), lte(journalEntries.day, end))),
+        ctx.db.select().from(journalNotes).where(and(eq(journalNotes.userId, ctx.userId), gte(journalNotes.day, start), lte(journalNotes.day, end))),
         ctx.db.select().from(journalTags).where(eq(journalTags.userId, ctx.userId)),
       ]);
       const labels = new Map(tags.map((t) => [t.tag, t.label]));
@@ -514,28 +457,82 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
       };
     }
 
-    case "get_sync_status": {
-      const [settings, tokens] = await Promise.all([getSettings(ctx), listUserApiTokens(ctx.db, ctx.userId)]);
-      return {
-        source: settings.source,
-        sync: settings.sync,
-        import: settings.import,
-        tokens: tokens.map((t) => ({
-          id: t.id,
-          name: t.name,
-          prefix: t.tokenPrefix,
-          lastUsedAt: t.lastUsedAt,
-          createdAt: t.createdAt,
-          revoked: t.revokedAt !== null,
-        })),
-      };
-    }
+    case "get_sync_status":
+      return handleGetSyncStatusEnhanced(rawArgs, ctx);
 
+    // ── Pillar 1: Plans & structured workouts ────────────────────────────────
+    case "create_plan":
+      return handleCreatePlan(rawArgs, ctx);
+    case "update_plan":
+      return handleUpdatePlan(rawArgs, ctx);
+    case "get_plan":
+      return handleGetPlan(rawArgs, ctx);
+    case "list_plans":
+      return handleListPlans(rawArgs, ctx);
+    case "delete_plan":
+      return handleDeletePlan(rawArgs, ctx);
+    case "upsert_planned_workouts":
+      return handleUpsertPlannedWorkouts(rawArgs, ctx);
+    case "get_planned_workouts":
+      return handleGetPlannedWorkouts(rawArgs, ctx);
+    case "delete_planned_workout":
+      return handleDeletePlannedWorkout(rawArgs, ctx);
+    case "link_activity_to_plan":
+      return handleLinkActivityToPlan(rawArgs, ctx);
+    case "validate_plan":
+      return handleValidatePlan(rawArgs, ctx);
+    case "export_workout":
+      return handleExportWorkout(rawArgs, ctx);
+
+    // ── Pillar 3: Data hygiene & audit ───────────────────────────────────────
+    case "audit_data_quality":
+      return handleAuditDataQuality(rawArgs, ctx);
+    case "deduplicate_activities":
+    case "merge_activities":
+      return handleDeduplicateActivities(rawArgs, ctx);
+    case "update_activity_override":
+      return handleUpdateActivityOverride(rawArgs, ctx);
+    case "hide_activity":
+      return handleSetActivityHidden(rawArgs, ctx, true);
+    case "restore_activity":
+      return handleSetActivityHidden(rawArgs, ctx, false);
+    case "flag_data_point":
+      return handleFlagDataPoint(rawArgs, ctx);
+    case "list_mutations":
+      return handleListMutations(rawArgs, ctx);
+    case "revert_mutation":
+      return handleRevertMutation(rawArgs, ctx);
+    case "create_manual_activity":
+      return handleCreateManualActivity(rawArgs, ctx);
+
+    // ── Pillar 4: Profile, journal, injuries, reports, logs ──────────────────
+    case "update_profile_training_params":
+      return handleUpdateProfileTrainingParams(rawArgs, ctx);
+    case "log_journal_entry":
+    case "update_journal_entry":
+      return handleUpsertJournalEntry(rawArgs, ctx);
+    case "delete_journal_entry":
+      return handleDeleteJournalEntry(rawArgs, ctx);
+    case "upsert_injury":
+      return handleUpsertInjury(rawArgs, ctx);
+    case "list_injuries":
+      return handleListInjuries(rawArgs, ctx);
+    case "save_report":
+      return handleSaveReport(rawArgs, ctx);
+    case "list_reports":
+      return handleListReports(rawArgs, ctx);
+    case "get_saved_report":
+      return handleGetSavedReport(rawArgs, ctx);
+    case "list_logged_entries":
+      return handleListLoggedEntries(rawArgs, ctx);
+    case "delete_logged_entry":
+      return handleDeleteLoggedEntry(rawArgs, ctx);
+
+    // ── Memories ─────────────────────────────────────────────────────────────
     case "list_memories": {
       const rows = await listActiveMemories(ctx.db, ctx.userId, todayOf(ctx));
       return { memories: rows.map((m) => ({ id: m.id, text: m.text, category: m.category, sourceDay: m.sourceDay, expiresDay: m.expiresDay, updatedAt: m.updatedAt })) };
     }
-
     case "save_memory": {
       const input = parseArgs(
         z.object({
@@ -543,25 +540,27 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
           category: z.enum(MEMORY_CATEGORIES).default("other"),
           expiresDay: z.iso.date().nullable().optional(),
           supersedesId: z.string().min(1).max(100).nullable().optional(),
+          idempotencyKey: z.string().max(120).optional(),
         }),
         rawArgs,
       );
-      const row = await putMemory(ctx.db, ctx.userId, {
-        text: input.text,
-        category: input.category,
-        sourceDay: todayOf(ctx),
-        expiresDay: input.expiresDay ?? null,
-        supersedesId: input.supersedesId ?? null,
+      return withIdempotency(ctx, "save_memory", input.idempotencyKey, async () => {
+        const row = await putMemory(ctx.db, ctx.userId, {
+          text: input.text,
+          category: input.category,
+          sourceDay: todayOf(ctx),
+          expiresDay: input.expiresDay ?? null,
+          supersedesId: input.supersedesId ?? null,
+        });
+        return { memory: { id: row.id, text: row.text, category: row.category, sourceDay: row.sourceDay, expiresDay: row.expiresDay, updatedAt: row.updatedAt } };
       });
-      return { memory: { id: row.id, text: row.text, category: row.category, sourceDay: row.sourceDay, expiresDay: row.expiresDay, updatedAt: row.updatedAt } };
     }
-
     case "delete_memory": {
       const { id } = parseArgs(z.object({ id: z.string().min(1).max(100) }), rawArgs);
-      const deleted = await deleteMemory(ctx.db, ctx.userId, id);
-      return { deleted };
+      return { deleted: await deleteMemory(ctx.db, ctx.userId, id) };
     }
 
+    // ── Direct writes & sync ─────────────────────────────────────────────────
     case "log_blood_pressure": {
       const input = parseArgs(
         z.object({
@@ -572,44 +571,43 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
           arm: z.string().max(40).nullable().optional(),
           notes: z.string().max(500).nullable().optional(),
           at: AtOpt,
+          idempotencyKey: z.string().max(120).optional(),
         }),
         rawArgs,
       );
-      if (input.systolic <= input.diastolic) throw new AgentToolError("Systolic must be higher than diastolic.", 400);
-      const nowS = Math.floor(Date.now() / 1000);
-      const measuredAt = input.at ? fromWall(input.at, ctx.timeZone) : nowS;
-      const day = localDay(measuredAt, ctx.timeZone);
-      const ins = await ctx.db
-        .insert(bloodPressureReadings)
-        .values({
-          userId: ctx.userId,
-          measuredAt,
-          day,
-          systolic: input.systolic,
-          diastolic: input.diastolic,
-          pulseBpm: input.pulseBpm ?? null,
-          position: input.position?.trim() || null,
-          arm: input.arm?.trim() || null,
-          notes: input.notes?.trim() || null,
-          source: "mcp",
-          createdAt: nowS,
-        })
-        .onConflictDoNothing()
-        .returning({ id: bloodPressureReadings.id });
-      return {
-        logged: true,
-        id: ins[0]?.id ?? null,
-        duplicate: ins.length === 0,
-        day,
-        category: classifyBloodPressure(input.systolic, input.diastolic, ctx.profile.bpGuideline),
-      };
+      if (input.systolic <= input.diastolic) throw new AgentToolError("Systolic must be higher than diastolic.", 400, "VALIDATION_ERROR");
+      return withIdempotency(ctx, "log_blood_pressure", input.idempotencyKey, async () => {
+        const nowS = Math.floor(Date.now() / 1000);
+        const measuredAt = input.at ? fromWall(input.at, ctx.timeZone) : nowS;
+        const day = localDay(measuredAt, ctx.timeZone);
+        const ins = await ctx.db
+          .insert(bloodPressureReadings)
+          .values({
+            userId: ctx.userId,
+            measuredAt,
+            day,
+            systolic: input.systolic,
+            diastolic: input.diastolic,
+            pulseBpm: input.pulseBpm ?? null,
+            position: input.position?.trim() || null,
+            arm: input.arm?.trim() || null,
+            notes: input.notes?.trim() || null,
+            source: "mcp",
+            createdAt: nowS,
+          })
+          .onConflictDoNothing()
+          .returning({ id: bloodPressureReadings.id });
+        return { logged: true, id: ins[0]?.id ?? null, duplicate: ins.length === 0, day, category: classifyBloodPressure(input.systolic, input.diastolic, ctx.profile.bpGuideline) };
+      });
     }
 
     case "log_water": {
-      const { ml, at } = parseArgs(z.object({ ml: z.number().int().min(10).max(5000), at: AtOpt }), rawArgs);
-      const r = await logFor(ctx.userId, { kind: "water", ml, at });
-      if (!r.ok) throw new AgentToolError(r.error, 400);
-      return { logged: true };
+      const { ml, at, idempotencyKey } = parseArgs(z.object({ ml: z.number().int().min(10).max(5000), at: AtOpt, idempotencyKey: z.string().max(120).optional() }), rawArgs);
+      return withIdempotency(ctx, "log_water", idempotencyKey, async () => {
+        const r = await logFor(ctx.userId, { kind: "water", ml, at });
+        if (!r.ok) throw new AgentToolError(r.error, 400, "VALIDATION_ERROR");
+        return { logged: true };
+      });
     }
 
     case "log_food": {
@@ -621,65 +619,89 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
           protein: z.number().min(0).max(1000).optional(),
           carbs: z.number().min(0).max(1000).optional(),
           fat: z.number().min(0).max(1000).optional(),
+          fiber: z.number().min(0).max(500).optional(),
+          sodiumMg: z.number().min(0).max(50_000).optional(),
+          sugar: z.number().min(0).max(1000).optional(),
+          caffeineMg: z.number().min(0).max(5000).optional(),
+          alcoholG: z.number().min(0).max(1000).optional(),
           at: AtOpt,
+          idempotencyKey: z.string().max(120).optional(),
         }),
         rawArgs,
       );
-      const r = await logFor(ctx.userId, {
-        kind: "food",
-        name: input.name ?? "",
-        meal: input.meal,
-        kcal: input.kcal,
-        protein: input.protein ?? null,
-        carbs: input.carbs ?? null,
-        fat: input.fat ?? null,
-        at: input.at,
+      return withIdempotency(ctx, "log_food", input.idempotencyKey, async () => {
+        const r = await logFor(ctx.userId, {
+          kind: "food",
+          name: input.name ?? "",
+          meal: input.meal,
+          kcal: input.kcal,
+          protein: input.protein ?? null,
+          carbs: input.carbs ?? null,
+          fat: input.fat ?? null,
+          at: input.at,
+        });
+        if (!r.ok) throw new AgentToolError(r.error, 400, "VALIDATION_ERROR");
+        const hasMicros =
+          input.fiber != null || input.sodiumMg != null || input.sugar != null || input.caffeineMg != null || input.alcoholG != null;
+        if (hasMicros) {
+          const [latest] = await ctx.db
+            .select()
+            .from(loggedEntries)
+            .where(and(eq(loggedEntries.userId, ctx.userId), eq(loggedEntries.type, "nutrition-log"), eq(loggedEntries.source, "pulse")))
+            .orderBy(desc(loggedEntries.createdAt))
+            .limit(1);
+          if (latest) {
+            const merged = {
+              ...(latest.data as Record<string, unknown>),
+              ...(input.fiber != null && { fiber: input.fiber }),
+              ...(input.sodiumMg != null && { sodiumMg: input.sodiumMg }),
+              ...(input.sugar != null && { sugar: input.sugar }),
+              ...(input.caffeineMg != null && { caffeineMg: input.caffeineMg }),
+              ...(input.alcoholG != null && { alcoholG: input.alcoholG }),
+            };
+            await ctx.db.update(loggedEntries).set({ data: merged }).where(and(eq(loggedEntries.userId, ctx.userId), eq(loggedEntries.id, latest.id)));
+          }
+        }
+        return { logged: true };
       });
-      if (!r.ok) throw new AgentToolError(r.error, 400);
-      return { logged: true };
     }
 
     case "log_weight": {
       const input = parseArgs(
-        z.object({
-          kg: z.number().min(20).max(300),
-          fatPct: z.number().min(2).max(75).optional(),
-          at: AtOpt,
-        }),
+        z.object({ kg: z.number().min(20).max(300), fatPct: z.number().min(2).max(75).optional(), at: AtOpt, idempotencyKey: z.string().max(120).optional() }),
         rawArgs,
       );
-      const r = await logFor(ctx.userId, { kind: "weight", kg: input.kg, fatPct: input.fatPct ?? null, at: input.at });
-      if (!r.ok) throw new AgentToolError(r.error, 400);
-      return { logged: true };
+      return withIdempotency(ctx, "log_weight", input.idempotencyKey, async () => {
+        const r = await logFor(ctx.userId, { kind: "weight", kg: input.kg, fatPct: input.fatPct ?? null, at: input.at });
+        if (!r.ok) throw new AgentToolError(r.error, 400, "VALIDATION_ERROR");
+        return { logged: true };
+      });
     }
 
     case "log_mood": {
       const input = parseArgs(
-        z.object({
-          moods: z.array(z.enum(keys(MOODS))).min(1).max(5),
-          valence: z.enum(keys(VALENCES)).optional(),
-          at: AtOpt,
-        }),
+        z.object({ moods: z.array(z.enum(keys(MOODS))).min(1).max(5), valence: z.enum(keys(VALENCES)).optional(), at: AtOpt, idempotencyKey: z.string().max(120).optional() }),
         rawArgs,
       );
-      const r = await logFor(ctx.userId, { kind: "mood", moods: input.moods, valence: input.valence ?? null, at: input.at });
-      if (!r.ok) throw new AgentToolError(r.error, 400);
-      return { logged: true };
+      return withIdempotency(ctx, "log_mood", input.idempotencyKey, async () => {
+        const r = await logFor(ctx.userId, { kind: "mood", moods: input.moods, valence: input.valence ?? null, at: input.at });
+        if (!r.ok) throw new AgentToolError(r.error, 400, "VALIDATION_ERROR");
+        return { logged: true };
+      });
     }
 
     case "log_symptoms": {
       const female = ctx.profile.sex === "female";
       const allowed = SYMPTOMS.filter((s) => female || !CYCLE_SYMPTOMS.has(s[0]));
       const input = parseArgs(
-        z.object({
-          symptoms: z.array(z.enum(keys(allowed))).min(1).max(10),
-          at: AtOpt,
-        }),
+        z.object({ symptoms: z.array(z.enum(keys(allowed))).min(1).max(10), at: AtOpt, idempotencyKey: z.string().max(120).optional() }),
         rawArgs,
       );
-      const r = await logFor(ctx.userId, { kind: "symptoms", symptoms: input.symptoms, at: input.at });
-      if (!r.ok) throw new AgentToolError(r.error, 400);
-      return { logged: true };
+      return withIdempotency(ctx, "log_symptoms", input.idempotencyKey, async () => {
+        const r = await logFor(ctx.userId, { kind: "symptoms", symptoms: input.symptoms, at: input.at });
+        if (!r.ok) throw new AgentToolError(r.error, 400, "VALIDATION_ERROR");
+        return { logged: true };
+      });
     }
 
     case "update_goals": {
@@ -692,33 +714,33 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
           strengthMinTarget: z.number().int().min(0).max(1000).optional(),
           stepsDailyTarget: z.number().int().min(1000).max(50000).optional(),
           caloriesDailyTarget: z.number().int().min(800).max(8000).nullable().optional(),
+          idempotencyKey: z.string().max(120).optional(),
         }),
         rawArgs,
       );
-      const [existing] = await ctx.db.select().from(weeklyGoals).where(eq(weeklyGoals.userId, ctx.userId));
-      const nowS = Math.floor(Date.now() / 1000);
-      const row = {
-        userId: ctx.userId,
-        sleepHoursTarget: input.sleepHoursTarget ?? existing?.sleepHoursTarget ?? 7.5,
-        strainTarget: input.strainTarget ?? existing?.strainTarget ?? 12,
-        zone13MinTarget: input.zone13MinTarget ?? existing?.zone13MinTarget ?? 150,
-        zone45MinTarget: input.zone45MinTarget ?? existing?.zone45MinTarget ?? 75,
-        strengthMinTarget: input.strengthMinTarget ?? existing?.strengthMinTarget ?? 60,
-        stepsDailyTarget: input.stepsDailyTarget ?? existing?.stepsDailyTarget ?? 8000,
-        caloriesDailyTarget: input.caloriesDailyTarget !== undefined ? input.caloriesDailyTarget : (existing?.caloriesDailyTarget ?? null),
-        updatedAt: nowS,
-      };
-      await ctx.db.insert(weeklyGoals).values(row).onConflictDoUpdate({ target: weeklyGoals.userId, set: row });
-      return getGoals(ctx);
+      return withIdempotency(ctx, "update_goals", input.idempotencyKey, async () => {
+        const [existing] = await ctx.db.select().from(weeklyGoals).where(eq(weeklyGoals.userId, ctx.userId));
+        const nowS = Math.floor(Date.now() / 1000);
+        const row = {
+          userId: ctx.userId,
+          sleepHoursTarget: input.sleepHoursTarget ?? existing?.sleepHoursTarget ?? 7.5,
+          strainTarget: input.strainTarget ?? existing?.strainTarget ?? 12,
+          zone13MinTarget: input.zone13MinTarget ?? existing?.zone13MinTarget ?? 150,
+          zone45MinTarget: input.zone45MinTarget ?? existing?.zone45MinTarget ?? 75,
+          strengthMinTarget: input.strengthMinTarget ?? existing?.strengthMinTarget ?? 60,
+          stepsDailyTarget: input.stepsDailyTarget ?? existing?.stepsDailyTarget ?? 8000,
+          caloriesDailyTarget: input.caloriesDailyTarget !== undefined ? input.caloriesDailyTarget : (existing?.caloriesDailyTarget ?? null),
+          updatedAt: nowS,
+        };
+        await ctx.db.insert(weeklyGoals).values(row).onConflictDoUpdate({ target: weeklyGoals.userId, set: row });
+        return getGoals(ctx);
+      });
     }
 
-    case "trigger_sync": {
+    case "trigger_sync":
       return syncAndWait(ctx.userId);
-    }
 
     default:
-      throw new AgentToolError(`Unknown tool: ${tool}`, 404);
+      throw new AgentToolError(`Unknown tool: ${tool}`, 404, "NOT_FOUND");
   }
 }
-
-export { FLOWS, OVULATION_RESULTS };
