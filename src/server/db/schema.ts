@@ -398,6 +398,32 @@ export const bodyCompositionReadings = pgTable(
   ],
 );
 
+/** Routine clinical lab results for CKM (Cardiovascular-Kidney-Metabolic) Health Age profiling (arXiv:2603.27787v4). */
+export const labResults = pgTable(
+  "lab_results",
+  {
+    id: serial("id").primaryKey(),
+    userId: userId(),
+    day: day("day").notNull(),
+    measuredAt: ts("measured_at").notNull(),
+    totalCholMgDl: real("total_chol_mg_dl"),
+    hdlMgDl: real("hdl_mg_dl"),
+    cholHdlRatio: real("chol_hdl_ratio"),
+    egfr: real("egfr"),
+    fastingGlucoseMgDl: real("fasting_glucose_mg_dl"),
+    fastingInsulinUiuMl: real("fasting_insulin_uiu_ml"),
+    homaIr: real("homa_ir"),
+    hbA1cPct: real("hba1c_pct"),
+    ldlMgDl: real("ldl_mg_dl"),
+    triglyceridesMgDl: real("triglycerides_mg_dl"),
+    apoBMgDl: real("apo_b_mg_dl"),
+    notes: text("notes"),
+    source: text("source").notNull().default("manual"),
+    createdAt: ts("created_at").notNull(),
+  },
+  (t) => [index("lab_results_user_day").on(t.userId, t.day, t.measuredAt)],
+);
+
 /** Non-destructive Health Connect telemetry attached to an exercise (GPS route, laps, power, speed, cadence). */
 export const exerciseTelemetry = pgTable(
   "exercise_telemetry",

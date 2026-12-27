@@ -113,6 +113,13 @@
       "when": 1798300581266,
       "tag": "0015_home_layout",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798301806564,
+      "tag": "0016_ckm_labs",
+      "breakpoints": true
     }
   ]
 }
