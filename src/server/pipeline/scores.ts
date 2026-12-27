@@ -486,17 +486,29 @@ function googleRanges(d: Day): Partial<Record<VitalKey, { low: number; high: num
 // ── Healthspan ───────────────────────────────────────────────────────────────
 
 export function scoreHealthspan(data: Data, f: Fold, d: Day, sleep: SleepRow, opts: PipelineOptions): HealthspanRow {
-  const { day, dm, main, worn, s1 } = d;
+  const { day, dm, main, mainSession, worn, s1 } = d;
   const strengthMin = (data.exercisesByDay.get(day) ?? [])
     .filter((e) => STRENGTH_TYPES.test(e.type))
     .reduce((a, e) => a + (e.endTs - e.startTs) / 60, 0);
+  const z13 = worn ? (s1.zoneSeconds[0] + s1.zoneSeconds[1] + s1.zoneSeconds[2]) / 60 : null;
+  const z45 = worn ? (s1.zoneSeconds[3] + s1.zoneSeconds[4]) / 60 : null;
+  const azm = data.azmByDay.get(day) ?? (worn ? (z13 ?? 0) + 2 * (z45 ?? 0) : null);
+  const sleepMidpointMin = mainSession
+    ? ((((mainSession.startTs + mainSession.endTs) / 2 - d.start) / 60) % 1440 + 1440) % 1440
+    : null;
+  const bpRows = data.bpByDay.get(day);
+  const systolicBp = bpRows?.length ? bpRows.reduce((a, b) => a + b.systolic, 0) / bpRows.length : null;
+  const diastolicBp = bpRows?.length ? bpRows.reduce((a, b) => a + b.diastolic, 0) / bpRows.length : null;
+  const labRows = data.labsByDay.get(day);
+  const lastLab = labRows?.length ? labRows[labRows.length - 1] : null;
   f.hsRows.push({
     day,
     sleepHours: main ? main.asleepMin / 60 : null,
+    sleepMidpointMin,
     sri: sleep.sri,
-    // Time in Pulse's own zones (heart-rate reserve, as Strain and the zone charts count them): zones 1-3, zones 4-5.
-    zone13Min: worn ? (s1.zoneSeconds[0] + s1.zoneSeconds[1] + s1.zoneSeconds[2]) / 60 : null,
-    zone45Min: worn ? (s1.zoneSeconds[3] + s1.zoneSeconds[4]) / 60 : null,
+    azm,
+    zone13Min: z13,
+    zone45Min: z45,
     strengthMin: worn ? strengthMin : null,
     steps: dm?.steps ?? null,
     vo2maxRun: dm?.vo2maxRun ?? null,
@@ -504,6 +516,11 @@ export function scoreHealthspan(data: Data, f: Fold, d: Day, sleep: SleepRow, op
     restingHr: dm?.rhrBpm ?? null,
     weightKg: dm?.weightKg ?? null,
     bodyFatPct: dm?.bodyFatPct ?? null,
+    systolicBp,
+    diastolicBp,
+    cholHdl: lastLab?.cholHdlRatio ?? null,
+    egfr: lastLab?.egfr ?? null,
+    homaIr: lastLab?.homaIr ?? null,
   });
   const hs = healthspan(f.hsRows, { age: d.age.years, sex: opts.profile.sex, heightCm: opts.profile.heightCm ?? null }, day);
   return hs

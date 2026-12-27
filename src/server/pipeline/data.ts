@@ -1,9 +1,9 @@
 // Loading: the daily rows, sessions and exercises both stages fold over, and small shared helpers.
 import { createHash } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "../db";
-import { dailyMetrics, exercises as exercisesTable, intradaySeries, sleepSessions } from "../db/schema";
+import { bloodPressureReadings, dailyMetrics, dailyValues, exercises as exercisesTable, intradaySeries, labResults, sleepSessions } from "../db/schema";
 import { sampleRange } from "../samples";
 import { addDays, daysBetween, localDay, localMidnight } from "../time";
 import type { PipelineOptions } from "./types";
@@ -69,7 +69,9 @@ export async function load(db: Db, { userId, timeZone: tz }: PipelineOptions) {
   const m = dailyMetrics;
   const s = sleepSessions;
   const e = exercisesTable;
-  const [metrics, sessions, exercises, hrSpan] = await Promise.all([
+  const bp = bloodPressureReadings;
+  const lr = labResults;
+  const [metrics, sessions, exercises, hrSpan, bpRows, labRows, azmRows] = await Promise.all([
     db
       .select({
         day: m.day, hrvMs: m.hrvMs, rhrBpm: m.rhrBpm, respBpm: m.respBpm, nightlyTempC: m.nightlyTempC, spo2Pct: m.spo2Pct,
@@ -95,6 +97,20 @@ export async function load(db: Db, { userId, timeZone: tz }: PipelineOptions) {
       .where(eq(e.userId, userId))
       .orderBy(e.startTs, byteOrder(e.id)) as Promise<Exercise[]>,
     sampleRange(db, "hr", userId),
+    db
+      .select({ day: bp.day, systolic: bp.systolic, diastolic: bp.diastolic })
+      .from(bp)
+      .where(eq(bp.userId, userId))
+      .orderBy(bp.measuredAt),
+    db
+      .select({ day: lr.day, cholHdlRatio: lr.cholHdlRatio, egfr: lr.egfr, homaIr: lr.homaIr })
+      .from(lr)
+      .where(eq(lr.userId, userId))
+      .orderBy(lr.measuredAt),
+    db
+      .select({ day: dailyValues.day, value: dailyValues.value })
+      .from(dailyValues)
+      .where(and(eq(dailyValues.userId, userId), eq(dailyValues.key, "azm"))),
   ]);
   const candidates = [
     ...metrics.map((m) => m.day),
@@ -126,6 +142,9 @@ export async function load(db: Db, { userId, timeZone: tz }: PipelineOptions) {
     mainOf,
     exercises,
     exercisesByDay: groupBy(exercises, (x) => x.day),
+    bpByDay: groupBy(bpRows, (x) => x.day),
+    labsByDay: groupBy(labRows, (x) => x.day),
+    azmByDay: new Map(azmRows.map((x) => [x.day, x.value])),
   };
 }
 

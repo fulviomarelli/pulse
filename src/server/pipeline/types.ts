@@ -23,8 +23,10 @@ import type { StrainTarget } from "@/core/algorithms/strainTarget";
  * display zones on heart-rate reserve (Strain's and WHOOP's 50/60/70/80/90%) in place of Google's four. 8: max HR
  * no longer from Google's PEAK zone (a flat 220), so zones and Strain use the person's own or Tanaka's.
  * 10: each Healthspan factor keeps its 30-day mean beside the 6-month one (health-whoop-age-sleep-factors's two markers).
+ * 11: Pulse Age v2 (Google CHA arXiv:2611.08568v1 WEAR-ME weights + Blood Pressure + Strength fix + CKM labs).
+ * 12: Rolling 7-day circular sleep midpoint SD (Huang 2020 JACC) + all-cause BP curve anchored at 120/80 mmHg (Bundy 2017 / Ettehad 2016 / Luo 2020).
  */
-export const SCORING_VERSION = 10;
+export const SCORING_VERSION = 12;
 
 export type PipelineOptions = {
   /** Whose data: every read and write is scoped to this user. */
