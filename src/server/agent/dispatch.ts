@@ -37,6 +37,13 @@ import {
   handleGetIntradayBiometricsEnhanced,
   handleGetTrendEnhanced,
 } from "./analysis";
+import {
+  handleDeleteLabResult,
+  handleGetCkmProfile,
+  handleListLabResults,
+  handleLogLabResult,
+  handleSimulateHealthAge,
+} from "./ckmAndWhatIf";
 import { AgentToolError, parseArgs, round, withIdempotency } from "./common";
 import {
   handleAuditDataQuality,
@@ -736,6 +743,21 @@ export async function dispatchAgentTool(tool: string, rawArgs: unknown, ctx: Que
         return getGoals(ctx);
       });
     }
+
+    case "simulate_health_age":
+      return handleSimulateHealthAge(ctx, rawArgs);
+
+    case "get_ckm_profile":
+      return handleGetCkmProfile(ctx, rawArgs);
+
+    case "log_lab_result":
+      return handleLogLabResult(ctx, rawArgs);
+
+    case "list_lab_results":
+      return handleListLabResults(ctx, rawArgs);
+
+    case "delete_lab_result":
+      return handleDeleteLabResult(ctx, rawArgs);
 
     case "trigger_sync":
       return syncAndWait(ctx.userId);

@@ -60,7 +60,7 @@ export default async function CoachConfigPage({ searchParams }: { searchParams: 
             </span>
             <div className="min-w-0">
               <p className="truncate font-mono text-[13px] font-medium">{mcpEndpoint}</p>
-              <p className="text-[12px] text-muted-foreground">63 tools · 8 resources · 4 prompts (FastMCP Streamable HTTP)</p>
+              <p className="text-[12px] text-muted-foreground">68 tools · 8 resources · 4 prompts (FastMCP Streamable HTTP)</p>
             </div>
           </div>
           <Link

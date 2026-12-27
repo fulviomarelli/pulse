@@ -1,6 +1,6 @@
 """FastMCP server for Pulse Health.
 
-Exposes 63 tools, 8 resources, and 4 prompts over Streamable HTTP (default) or stdio (--stdio).
+Exposes 68 tools, 8 resources, and 4 prompts over Streamable HTTP (default) or stdio (--stdio).
 Raw Health Connect / Google Health records are never mutated: hygiene, deduplication, and
 overrides use reversible overlay tables with audit logging and dryRun defaults.
 """
@@ -729,6 +729,92 @@ async def update_goals(
 async def trigger_sync() -> dict[str, Any]:
     """Trigger an immediate Google Health sync and wait for completion."""
     return await _call_pulse("trigger_sync", timeout=SYNC_TIMEOUT)
+
+
+# ── Pulse Age v2 What-If & CKM Lab Biomarkers (5) ────────────────────────────
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def simulate_health_age(
+    day: str | None = None,
+    overrides: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Simulate 12-week counterfactual Pulse Age trajectories (Coachable Health Age / SensorWM-inspired).
+    Returns baseline, historical feasibility stats, and 3 ranked pathways (gentle, balanced, ambitious).
+    Allowed override keys: steps, azm, sleepHours, restingHr, bloodPressure, vo2max, strength.
+    """
+    return await _call_pulse("simulate_health_age", {"day": day, "overrides": overrides})
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def get_ckm_profile(day: str | None = None) -> dict[str, Any]:
+    """Return the latest CKM blood biomarkers (Chol/HDL, eGFR, HOMA-IR) and multi-organ deviance profile."""
+    return await _call_pulse("get_ckm_profile", {"day": day})
+
+
+@mcp.tool(annotations={"readOnlyHint": False})
+async def log_lab_result(
+    day: str | None = None,
+    totalCholMgDl: float | None = None,
+    hdlMgDl: float | None = None,
+    cholHdlRatio: float | None = None,
+    egfr: float | None = None,
+    fastingGlucoseMgDl: float | None = None,
+    fastingInsulinUiuMl: float | None = None,
+    homaIr: float | None = None,
+    hbA1cPct: float | None = None,
+    ldlMgDl: float | None = None,
+    triglyceridesMgDl: float | None = None,
+    apoBMgDl: float | None = None,
+    notes: str | None = None,
+    reason: str | None = None,
+    idempotencyKey: str | None = None,
+) -> dict[str, Any]:
+    """Log routine clinical blood biomarkers for CKM profiling and Pulse Age v2 (auto-computes Chol/HDL and HOMA-IR)."""
+    return await _call_pulse(
+        "log_lab_result",
+        {
+            "day": day,
+            "totalCholMgDl": totalCholMgDl,
+            "hdlMgDl": hdlMgDl,
+            "cholHdlRatio": cholHdlRatio,
+            "egfr": egfr,
+            "fastingGlucoseMgDl": fastingGlucoseMgDl,
+            "fastingInsulinUiuMl": fastingInsulinUiuMl,
+            "homaIr": homaIr,
+            "hbA1cPct": hbA1cPct,
+            "ldlMgDl": ldlMgDl,
+            "triglyceridesMgDl": triglyceridesMgDl,
+            "apoBMgDl": apoBMgDl,
+            "notes": notes,
+            "reason": reason,
+            "idempotencyKey": idempotencyKey,
+        },
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def list_lab_results(
+    from_: str | None = None,
+    to: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """List logged clinical lab panels ordered newest first."""
+    return await _call_pulse("list_lab_results", {"from": from_, "to": to, "limit": limit})
+
+
+@mcp.tool(annotations={"readOnlyHint": False})
+async def delete_lab_result(
+    id: int,
+    dryRun: bool = True,
+    reason: str | None = None,
+    idempotencyKey: str | None = None,
+) -> dict[str, Any]:
+    """Delete a logged lab panel (dryRun defaults to true; audited in mcp_audit_log)."""
+    return await _call_pulse(
+        "delete_lab_result",
+        {"id": id, "dryRun": dryRun, "reason": reason, "idempotencyKey": idempotencyKey},
+    )
 
 
 # ── Resources (8) ────────────────────────────────────────────────────────────
