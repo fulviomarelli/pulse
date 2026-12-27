@@ -4,7 +4,8 @@ import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { STRENGTH_TYPES } from "@/core/algorithms/healthspan";
 import { formatBloodPressure } from "@/core/scoring/bloodPressure";
 import { toStrainScale } from "@/core/scoring/strain";
-import { bodyCompositionReadings, dailyMetrics, dailyValues, exercises } from "../db/schema";
+import { evaluateCkmProfile } from "@/core/algorithms/ckm";
+import { bodyCompositionReadings, dailyMetrics, dailyValues, exercises, labResults } from "../db/schema";
 import { addDays } from "../time";
 import { getBloodPressureSummary, getBodyCompositionLatest } from "./bloodPressure";
 import { loadDays, todayOf, type QueryCtx } from "./common";
@@ -137,7 +138,7 @@ export async function getCalculatedMetricDetail(key: CalcDetailKey, day: string,
 export async function getDataCatalogue(ctx: QueryCtx, day = todayOf(ctx)): Promise<DataCatalogueVM> {
   const d7 = addDays(day, -6);
   const d30 = addDays(day, -29);
-  const [days, dvRows, dmRows, bp, bc, exRows] = await Promise.all([
+  const [days, dvRows, dmRows, bp, bc, exRows, latestLabRows] = await Promise.all([
     loadDays(ctx, d30, day),
     ctx.db
       .select()
@@ -154,7 +155,19 @@ export async function getDataCatalogue(ctx: QueryCtx, day = todayOf(ctx)): Promi
       .select({ day: exercises.day, type: exercises.type, startTs: exercises.startTs, endTs: exercises.endTs })
       .from(exercises)
       .where(and(eq(exercises.userId, ctx.userId), gte(exercises.day, d7), lte(exercises.day, day))),
+    ctx.db
+      .select()
+      .from(labResults)
+      .where(and(eq(labResults.userId, ctx.userId), gte(labResults.day, addDays(day, -364)), lte(labResults.day, day)))
+      .orderBy(desc(labResults.day), desc(labResults.measuredAt))
+      .limit(1),
   ]);
+  const latestLab = latestLabRows[0] ?? null;
+  const ckm = evaluateCkmProfile(
+    latestLab ? { day: latestLab.day, cholHdlRatio: latestLab.cholHdlRatio, egfr: latestLab.egfr, homaIr: latestLab.homaIr } : null,
+  );
+  const ckmTone = (status: string): DataCatalogueItem["tone"] =>
+    status === "optimal" ? "optimal" : status === "borderline" ? "warning" : status === "impaired" ? "alert" : "neutral";
 
   const todayRow = days.get(day);
   const dvLatest = (key: string) => {
@@ -320,6 +333,9 @@ export async function getDataCatalogue(ctx: QueryCtx, day = todayOf(ctx)): Promi
         item("skin", "Skin temperature dev", dmLatest("nightlyTempC")?.value ?? null, "°C", "/metric/skin", 2, dmLatest("nightlyTempC")?.day ?? null),
         dvItem("core_temp", "Core temperature", "°C", 2),
         dvItem("glucose", "Blood glucose", "mg/dL", 0),
+        item("chol_hdl", "Chol / HDL ratio", ckm.organs[0].value, "ratio", "/health/healthspan", 2, latestLab ? `${ckm.organs[0].status} · ${latestLab.day}` : null, ckmTone(ckm.organs[0].status)),
+        item("egfr", "eGFR (kidney)", ckm.organs[1].value, "mL/min", "/health/healthspan", 0, latestLab ? `${ckm.organs[1].status} · ${latestLab.day}` : null, ckmTone(ckm.organs[1].status)),
+        item("homa_ir", "HOMA-IR", ckm.organs[2].value, "index", "/health/healthspan", 2, latestLab ? `${ckm.organs[2].status} · ${latestLab.day}` : null, ckmTone(ckm.organs[2].status)),
         dvItem("water", "Water intake", "ml", 0),
         dvItem("calories_in", "Calories in", "kcal", 0),
         dvItem("protein", "Protein", "g", 0),

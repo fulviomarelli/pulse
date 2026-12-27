@@ -405,9 +405,13 @@ export type HealthspanVM = {
   age: number;
   result: Metric<{ pulseAge: number; deltaYears: number; pace: number; paceProvisional: boolean; vo2maxSource: "run" | "daily" | null }>;
   insight: { title: string; body: string } | null;
-  /** Pulse Age at each week end. */
-  history: DayPoint[];
+  /** Pulse Age at each week end, alongside chronological age for the sloping reference line. */
+  history: (DayPoint & { age?: number })[];
   contributors: HealthspanContributor[];
+  /** Multi-organ CKM biomarker profile (arXiv:2603.27787v4). */
+  ckm?: import("@/core/algorithms/ckm").CkmProfile;
+  /** 12-week counterfactual What-If simulation baseline & pathways (arXiv:2611.08568v1). */
+  whatIf?: import("@/core/algorithms/healthspan").WhatIfSimulation | null;
 };
 
 export type MonitorVM = {

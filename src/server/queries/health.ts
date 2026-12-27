@@ -1,4 +1,5 @@
 // Health hub and its four detail screens (spec §7.6–7.10).
+import { evaluateCkmProfile } from "@/core/algorithms/ckm";
 import { activityCost } from "@/core/algorithms/activityCost";
 import { factorCopy } from "@/core/algorithms/healthspanFactor";
 import { hrvStatus } from "@/core/algorithms/hrvStatus";
@@ -7,14 +8,14 @@ import { trainingReadiness } from "@/core/algorithms/trainingReadiness";
 import { classifyTrainingStatus } from "@/core/algorithms/trainingStatus";
 import { trendHref } from "@/lib/url";
 import type { TrendViewKey } from "./trendView";
-import type { HealthspanContribution } from "@/core/algorithms/healthspan";
+import { simulateHealthAge, STRENGTH_TYPES, type HealthspanContribution, type HealthspanDay } from "@/core/algorithms/healthspan";
 import { minChronic } from "@/core/scoring/readiness";
 import { standardConfig } from "@/core/scoring/trainingLoad";
 import { acwrTone } from "@/lib/bands";
 import { dayLabel, formatDay } from "@/lib/format";
 import { weekOf } from "@/lib/url";
-import { and, desc, eq, isNotNull, lte, max, sql } from "drizzle-orm";
-import { bloodPressureReadings, bodyCompositionReadings, dailyMetrics, dailyScores, dailyValues, healthRecords } from "../db/schema";
+import { and, desc, eq, gte, isNotNull, lte, max, sql } from "drizzle-orm";
+import { bloodPressureReadings, bodyCompositionReadings, dailyMetrics, dailyScores, dailyValues, healthRecords, labResults } from "../db/schema";
 import { getBloodPressureSummary } from "./bloodPressure";
 import { minuteMeanHr } from "@/core/algorithms/stress";
 import { readHr, sampleRange } from "../samples";
@@ -129,53 +130,44 @@ const HS_META: Record<string, Omit<HealthspanContributor, "metric" | "recent" | 
     unit: "h",
     domain: [4, 10],
     higherIsBetter: true,
-    explanation: "Both short and long sleep are linked to higher mortality. Seven to eight hours a night carries the lowest risk.",
-    source: "Cappuccio 2010",
+    explanation: "Six to nine hours of sleep carries the lowest cardiovascular risk in objective wearable cohorts. Short and long sleep add risk steeply outside that window.",
+    source: "Daghlas 2019 (CHA)",
   },
-  sri: {
+  sleepRegularity: {
     group: "sleep",
-    label: "Sleep consistency",
-    unit: "%",
-    domain: [0, 100],
-    higherIsBetter: true,
-    explanation: "Going to bed and waking at the same times predicts a longer life even more strongly than how long you sleep.",
-    source: "Windred 2024",
-  },
-  zone13: {
-    group: "strain",
-    label: "Heart rate zones 1-3",
+    label: "Sleep midpoint SD",
     unit: "min",
-    domain: [0, 300],
-    higherIsBetter: true,
-    explanation: "Moderate activity is linked to steeply lower mortality, with most of the benefit in the first 150 minutes a week.",
-    source: "Ekelund 2019",
+    domain: [0, 120],
+    higherIsBetter: false,
+    explanation: "Day-to-day variation in your sleep midpoint captures circadian regularity. Under 30 minutes SD is optimal; >90 minutes doubles cardiovascular risk.",
+    source: "Huang 2020 (CHA)",
   },
-  zone45: {
+  azm: {
     group: "strain",
-    label: "Heart rate zones 4-5",
+    label: "Active Zone Minutes",
     unit: "min",
-    domain: [0, 150],
+    domain: [0, 550],
     higherIsBetter: true,
-    explanation: "Vigorous activity adds benefit on top of moderate activity. About 75 to 150 minutes a week is where it levels off.",
-    source: "Lee 2022",
-  },
-  strength: {
-    group: "strain",
-    label: "Strength activity time",
-    unit: "min",
-    domain: [0, 150],
-    higherIsBetter: true,
-    explanation: "Muscle-strengthening work is linked to lower mortality, with the lowest risk around 40 minutes a week.",
-    source: "Momma 2022",
+    explanation: "Weekly moderate-to-vigorous activity minutes (AZM) strongly lower cardiovascular risk, plateauing at 500 min/week.",
+    source: "Kany 2024 / Wei 2026 (CHA)",
   },
   steps: {
     group: "strain",
     label: "Daily steps",
     unit: "steps",
-    domain: [0, 15000],
+    domain: [0, 12000],
     higherIsBetter: true,
-    explanation: "More daily steps go with lower mortality, levelling off around 8,000 to 10,000 steps a day.",
-    source: "Paluch 2022",
+    explanation: "Each extra 1,000 steps/day lowers incident diabetes risk by ~12% up to 9,000 steps/day, weighted for overlap with AZM.",
+    source: "Master 2022 (CHA)",
+  },
+  strength: {
+    group: "strain",
+    label: "Strength activity time",
+    unit: "min",
+    domain: [0, 120],
+    higherIsBetter: true,
+    explanation: "Muscle-strengthening work lowers all-cause mortality down to 40 min/week. Flattened past 40 min/week so high-volume lifters are not penalized.",
+    source: "Momma 2022 (flattened)",
   },
   vo2max: {
     group: "fitness",
@@ -183,18 +175,17 @@ const HS_META: Record<string, Omit<HealthspanContributor, "metric" | "recent" | 
     unit: "ml/kg/min",
     domain: [15, 70],
     higherIsBetter: true,
-    explanation:
-      "Higher cardiorespiratory fitness is one of the strongest predictors of a longer life. Each extra 1 MET (3.5 ml/kg/min) is linked to about 13% lower all-cause mortality.",
-    source: "Kodama 2009",
+    explanation: "Cardiorespiratory fitness vs age-, sex-, and weight-expected FRIEND norms. Each +1 MET (3.5 ml/kg/min) cuts mortality ~12% with no upper ceiling.",
+    source: "Mandsager 2018 (CHA)",
   },
   restingHr: {
     group: "fitness",
     label: "Resting heart rate",
     unit: "bpm",
-    domain: [40, 90],
+    domain: [45, 95],
     higherIsBetter: false,
-    explanation: "Each 10 bpm higher resting heart rate is linked to about 9% higher all-cause mortality.",
-    source: "Zhang 2016",
+    explanation: "Neutral at ≤60 bpm; risk rises steeply above 70 bpm (HR 1.33 at 90 bpm).",
+    source: "Zhang 2016 (CHA)",
   },
   leanMass: {
     group: "fitness",
@@ -202,34 +193,149 @@ const HS_META: Record<string, Omit<HealthspanContributor, "metric" | "recent" | 
     unit: "kg",
     domain: [40, 80],
     higherIsBetter: true,
-    explanation: "More fat-free mass for your height is linked to lower mortality, independent of body fat.",
+    explanation: "More fat-free mass for your height (FFMI) is linked to lower mortality, independent of body fat.",
     source: "Sedlmeier 2021",
   },
+  bloodPressure: {
+    group: "fitness",
+    label: "Blood pressure (SBP)",
+    unit: "mmHg",
+    domain: [95, 165],
+    higherIsBetter: false,
+    explanation: "Optimal reference is 120/80 mmHg. Elevated (120–129) adds modest risk (~+0.6 yr); Stage 1–2 hypertension (≥130–140+) adds steeper all-cause mortality risk.",
+    source: "Bundy 2017 / Ettehad 2016 / Luo 2020",
+  },
 };
-const HS_ORDER = ["sleepHours", "sri", "zone13", "zone45", "strength", "steps", "vo2max", "restingHr", "leanMass"];
-/** Each factor's Trend View (health-whoop-age-sleep-factors's VIEW TREND). */
+const HS_ORDER = ["sleepHours", "sleepRegularity", "azm", "steps", "strength", "vo2max", "restingHr", "leanMass", "bloodPressure"];
+/** Each factor's Trend View or detail route. */
 const HS_TREND: Record<string, TrendViewKey> = {
   sleepHours: "hours",
-  sri: "consistency",
-  zone13: "zones13",
-  zone45: "zones45",
-  strength: "strength",
+  sleepRegularity: "consistency",
+  azm: "zones13",
   steps: "steps",
+  strength: "strength",
   vo2max: "vo2max",
   restingHr: "rhr",
   leanMass: "lean_mass",
 };
+const HS_HREF_OVERRIDE: Record<string, string> = {
+  bloodPressure: "/metric/blood_pressure",
+};
+
+/** Latest lab_results row on or before `asOf` within the last 365 days. */
+export async function getLatestLabRow(ctx: QueryCtx, asOf: string) {
+  const from = addDays(asOf, -364);
+  const [row] = await ctx.db
+    .select()
+    .from(labResults)
+    .where(and(eq(labResults.userId, ctx.userId), gte(labResults.day, from), lte(labResults.day, asOf)))
+    .orderBy(desc(labResults.day), desc(labResults.measuredAt))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Loads HealthspanDay[] over the 180-day window ending `asOf` (shared by getHealthspan & MCP simulate_health_age). */
+export async function loadHealthspanDays(ctx: QueryCtx, asOf: string): Promise<HealthspanDay[]> {
+  const from180 = addDays(asOf, -179);
+  const [rows, dmRows, azmRows, bpRows, exRows, latestLab] = await Promise.all([
+    loadDays(ctx, from180, asOf),
+    ctx.db
+      .select({ day: dailyMetrics.day, weightKg: dailyMetrics.weightKg, bodyFatPct: dailyMetrics.bodyFatPct })
+      .from(dailyMetrics)
+      .where(and(eq(dailyMetrics.userId, ctx.userId), gte(dailyMetrics.day, from180), lte(dailyMetrics.day, asOf))),
+    ctx.db
+      .select({ day: dailyValues.day, value: dailyValues.value })
+      .from(dailyValues)
+      .where(and(eq(dailyValues.userId, ctx.userId), eq(dailyValues.key, "azm"), gte(dailyValues.day, from180), lte(dailyValues.day, asOf))),
+    ctx.db
+      .select({ day: bloodPressureReadings.day, systolic: bloodPressureReadings.systolic, diastolic: bloodPressureReadings.diastolic })
+      .from(bloodPressureReadings)
+      .where(and(eq(bloodPressureReadings.userId, ctx.userId), gte(bloodPressureReadings.day, from180), lte(bloodPressureReadings.day, asOf))),
+    exercisesBetween(ctx, from180, asOf),
+    getLatestLabRow(ctx, asOf),
+  ]);
+
+  const dmByDay = new Map(dmRows.map((r) => [r.day, r]));
+  const azmByDay = new Map(azmRows.map((r) => [r.day, r.value]));
+  const bpByDay = new Map<string, { sys: number[]; dia: number[] }>();
+  for (const r of bpRows) {
+    const entry = bpByDay.get(r.day) ?? { sys: [], dia: [] };
+    entry.sys.push(r.systolic);
+    entry.dia.push(r.diastolic);
+    bpByDay.set(r.day, entry);
+  }
+  const strByDay = new Map<string, number>();
+  for (const e of exRows) {
+    if (STRENGTH_TYPES.test(e.type)) {
+      strByDay.set(e.day, (strByDay.get(e.day) ?? 0) + (e.endTs - e.startTs) / 60);
+    }
+  }
+
+  const out: HealthspanDay[] = [];
+  for (let d = from180; d <= asOf; d = addDays(d, 1)) {
+    const r = rows.get(d);
+    const dm = dmByDay.get(d);
+    const s1 = r?.s1;
+    const worn = (s1?.hrCount ?? 0) > 0;
+    const z13 = worn && s1 ? (s1.zoneSeconds[0] + s1.zoneSeconds[1] + s1.zoneSeconds[2]) / 60 : null;
+    const z45 = worn && s1 ? (s1.zoneSeconds[3] + s1.zoneSeconds[4]) / 60 : null;
+    const azm = azmByDay.get(d) ?? (worn ? (z13 ?? 0) + 2 * (z45 ?? 0) : null);
+    const main = r?.sleep?.main;
+    const midnightMs = dayStartOf(ctx, d) * 1000;
+    const sleepMidpointMin = main
+      ? ((((main.start + main.end) / 2 - midnightMs) / 60_000) % 1440 + 1440) % 1440
+      : null;
+    const bp = bpByDay.get(d);
+    const systolicBp = bp ? bp.sys.reduce((a, b) => a + b, 0) / bp.sys.length : null;
+    const diastolicBp = bp ? bp.dia.reduce((a, b) => a + b, 0) / bp.dia.length : null;
+
+    out.push({
+      day: d,
+      sleepHours: main ? main.asleepMin / 60 : null,
+      sleepMidpointMin,
+      azm,
+      zone13Min: z13,
+      zone45Min: z45,
+      strengthMin: worn ? (strByDay.get(d) ?? 0) : null,
+      steps: r?.metrics?.steps ?? null,
+      vo2maxRun: r?.metrics?.vo2maxRun ?? null,
+      vo2maxDaily: r?.metrics?.vo2maxDaily ?? null,
+      restingHr: r?.metrics?.rhrBpm ?? null,
+      weightKg: dm?.weightKg ?? null,
+      bodyFatPct: dm?.bodyFatPct ?? null,
+      systolicBp,
+      diastolicBp,
+      cholHdl: latestLab && latestLab.day === d ? latestLab.cholHdlRatio : null,
+      egfr: latestLab && latestLab.day === d ? latestLab.egfr : null,
+      homaIr: latestLab && latestLab.day === d ? latestLab.homaIr : null,
+    });
+  }
+  if (latestLab && latestLab.day < from180) {
+    out.unshift({
+      day: latestLab.day,
+      cholHdl: latestLab.cholHdlRatio,
+      egfr: latestLab.egfr,
+      homaIr: latestLab.homaIr,
+    });
+  }
+  return out;
+}
 
 /** Healthspan `/health/healthspan` for the ISO week containing `day` (spec §7.7). Updated weekly. */
 export async function getHealthspan(day: string, ctx: QueryCtx): Promise<HealthspanVM> {
   const today = todayOf(ctx);
   const [weekStart, weekEnd] = weekOf(day);
-  const [last, rows] = await Promise.all([lastStored(ctx, today), loadDays(ctx, addDays(weekEnd, -182), weekEnd)]);
+  const [last, rows, latestLab] = await Promise.all([
+    lastStored(ctx, today),
+    loadDays(ctx, addDays(weekEnd, -182), weekEnd),
+    getLatestLabRow(ctx, weekEnd <= today ? weekEnd : today),
+  ]);
   // A finished week shows its Sunday; the current week shows last Sunday until this one ends.
   const lastSunday = addDays(weekStart, -1);
   const shown = weekEnd <= last ? weekEnd : rows.get(lastSunday)?.healthspan ? lastSunday : last;
   const hs = rows.get(shown)?.healthspan;
   const h2 = ctx.profile.heightCm ? (ctx.profile.heightCm / 100) ** 2 : null;
+  const age = hs && hs.reason === null ? hs.age : fractionalYears(ctx.profile.birthDate, shown);
 
   let result: HealthspanVM["result"];
   if (!hs) result = none("no_data");
@@ -240,7 +346,7 @@ export async function getHealthspan(day: string, ctx: QueryCtx): Promise<Healths
   const contributors: HealthspanContributor[] = HS_ORDER.map((key) => {
     const meta = HS_META[key];
     const c = contributions.find((x) => x.key === key);
-    const display = (v: number) => (key === "sri" ? Math.max(0, v) : key === "leanMass" && h2 ? v * h2 : v);
+    const display = (v: number) => (key === "leanMass" && h2 ? v * h2 : v);
     const target = c ? display(c.reference) : 0;
     const caption =
       key === "vo2max" && hs?.reason === null && hs.vo2maxSource
@@ -248,8 +354,12 @@ export async function getHealthspan(day: string, ctx: QueryCtx): Promise<Healths
           ? "From runs"
           : "Estimated: counts half"
         : key === "leanMass" && !c
-          ? "No lean body mass: add weight and body fat in Fitbit. Left out of Pulse Age."
-          : undefined;
+          ? "No lean body mass: add weight and body fat. Left out of Pulse Age."
+          : key === "bloodPressure" && !c
+            ? "No blood pressure readings yet. Left out of Pulse Age."
+            : key === "sleepRegularity" && !c
+              ? "Needs at least 7 nights of sleep data."
+              : undefined;
     const domain: [number, number] = key === "leanMass" && c ? [target * 0.75, target * 1.25] : meta.domain;
     return {
       key,
@@ -260,7 +370,7 @@ export async function getHealthspan(day: string, ctx: QueryCtx): Promise<Healths
       target,
       years: c ? c.years : null,
       state: c ? factorCopy(meta.label, c.years) : null,
-      trendHref: trendHref(HS_TREND[key]),
+      trendHref: HS_HREF_OVERRIDE[key] ?? trendHref(HS_TREND[key]),
       ...(caption && { caption }),
     };
   });
@@ -269,8 +379,26 @@ export async function getHealthspan(day: string, ctx: QueryCtx): Promise<Healths
   for (let k = 25; k >= 0; k--) {
     const d = addDays(weekEnd, -7 * k);
     const r = rows.get(d)?.healthspan;
-    if (d <= last) history.push({ day: d, value: r && r.reason === null ? r.pulseAge : null });
+    if (d <= last) {
+      history.push({
+        day: d,
+        value: r && r.reason === null ? r.pulseAge : null,
+        age: fractionalYears(ctx.profile.birthDate, d),
+      });
+    }
   }
+
+  const hsDays = await loadHealthspanDays(ctx, shown);
+  const whatIf = simulateHealthAge(
+    hsDays,
+    { age, sex: ctx.profile.sex, heightCm: ctx.profile.heightCm ?? null },
+    shown,
+  );
+  const ckm = evaluateCkmProfile(
+    latestLab
+      ? { day: latestLab.day, cholHdlRatio: latestLab.cholHdlRatio, egfr: latestLab.egfr, homaIr: latestLab.homaIr }
+      : null,
+  );
 
   return {
     day,
@@ -278,18 +406,21 @@ export async function getHealthspan(day: string, ctx: QueryCtx): Promise<Healths
     weekEnd,
     asOf: shown,
     nextUpdateInDays: weekEnd > last ? Math.max(0, daysBetween(today, weekEnd)) : 0,
-    age: hs && hs.reason === null ? hs.age : fractionalYears(ctx.profile.birthDate, shown),
+    age,
     result,
     insight: hs && hs.reason === null ? healthspanInsight(hs.paceOfAging, contributions) : null,
     history,
     contributors,
+    ckm,
+    whatIf,
   };
 }
 
 function healthspanInsight(pace: number, cs: HealthspanContribution[]) {
   const title = pace < 0.9 ? "Aging slower" : pace > 1.1 ? "Aging faster" : "Steady and healthy";
-  const best = [...cs].sort((a, b) => a.years - b.years)[0];
-  const worst = [...cs].sort((a, b) => b.years - a.years)[0];
+  const shown = cs.filter((c) => c.key in HS_META);
+  const best = [...shown].sort((a, b) => a.years - b.years)[0];
+  const worst = [...shown].sort((a, b) => b.years - a.years)[0];
   const label = (c: HealthspanContribution) => HS_META[c.key].label.toLowerCase();
   const parts = [`Your Pace of Aging is ${pace.toFixed(1)}x against your 6-month average.`];
   if (best && best.years < 0) parts.push(`Your biggest boost is ${label(best)}, worth ${Math.abs(best.years).toFixed(1)} years.`);

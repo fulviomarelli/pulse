@@ -12,26 +12,26 @@ import { Accordion as AccordionPrimitive } from "radix-ui"
 
 const ICON: Record<string, React.ReactNode> = {
   sleepHours: <Moon />,
-  sri: <Moon />,
-  zone13: <Timer />,
-  zone45: <Timer />,
+  sleepRegularity: <Moon />,
+  azm: <Timer />,
   strength: <Dumbbell />,
   steps: <Footprints />,
   vo2max: <CircleGauge />,
   restingHr: <Heart />,
-}
+  bloodPressure: <Heart />,
+};
 
 const SHOW: Record<string, { format: FormatKey; unit?: string; scale?: number }> = {
   sleepHours: { format: "duration", scale: 60 },
-  sri: { format: "int", unit: "%" },
-  zone13: { format: "duration" },
-  zone45: { format: "duration" },
+  sleepRegularity: { format: "int", unit: "min" },
+  azm: { format: "duration" },
   strength: { format: "duration" },
   steps: { format: "grouped" },
   vo2max: { format: "decimal1", unit: "ml/kg/min" },
   restingHr: { format: "int", unit: "bpm" },
   leanMass: { format: "decimal1", unit: "kg" },
-}
+  bloodPressure: { format: "int", unit: "mmHg" },
+};
 
 const withUnit = (text: string, unit?: string) => (unit ? `${text}${isSymbolUnit(unit) ? "" : NBSP}${unit}` : text)
 

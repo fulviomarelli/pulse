@@ -21,6 +21,8 @@ export type TrendPoint = {
   date: string
   value: number | null
   provisional?: boolean
+  /** Optional per-point reference value (e.g. chronological age across time). */
+  ref?: number | null
   /** With `stack`: the parts of `value` by series key; null when the day has a total but no breakdown. */
   parts?: Record<string, number> | null
 }
@@ -47,7 +49,7 @@ export type TrendChartProps = {
   defaultRange?: TrendRange
   /** The toggle's ranges (default W, M, 6M; Trends adds 1Y). `data` must hold enough days for the longest. */
   ranges?: readonly TrendRange[]
-  reference?: { y: number; label: string }
+  reference?: { y?: number; label: string }
   /** Missing parts leave the total intact; W/M use stacked bars, longer ranges use a total line. */
   stack?: readonly TrendSeries[]
   /** `day`: the header shows the selected (last) day's value instead of the range average. */
@@ -136,6 +138,7 @@ function Trend({ points, p }: { points: TrendPoint[]; p: TrendChartProps }) {
   }, [points, n])
   const rows = points.slice(-n).map((pt, i) => ({
     ...pt,
+    ref: pt.ref ?? null,
     fill: pt.value === null ? undefined : colorFor(p.colorBy, pt.value),
     fillOpacity: pt.provisional ? 0.45 : 1,
     text: pt.value === null ? "" : formatValue(p.format, pt.value),
@@ -145,7 +148,9 @@ function Trend({ points, p }: { points: TrendPoint[]; p: TrendChartProps }) {
     label_unsplit: !pt.parts && pt.value !== null ? formatValue(p.format, pt.value) : "",
     smooth: p.smooth ? trailingMean(points, points.length - Math.min(n, points.length) + i, p.smooth) : null,
   }))
+  const hasDynamicRef = !!p.reference && p.reference.y == null && rows.some((r) => r.ref != null)
   const values = rows.map((r) => r.value).filter((v): v is number => v !== null)
+  const allY = hasDynamicRef ? [...values, ...rows.map((r) => r.ref).filter((v): v is number => v != null)] : values
   const avg = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null
   const delta = p.deltas?.[range] ?? null
   const tone = delta === null || !p.direction || delta === 0 ? null : deltaTone(p.direction, delta, 0).tone
@@ -156,12 +161,12 @@ function Trend({ points, p }: { points: TrendPoint[]; p: TrendChartProps }) {
   const domain: [number | "auto", number | "auto"] =
     p.colorBy === "band" ? [0, 100] : p.colorBy === "stress" ? [0, 3] : line && (p.colorBy === "single" || p.line) ? ["auto", "auto"] : [0, "auto"]
   // Reserve room for the widest tick and a rounded-up top tick, using about 7 px per character.
-  const widest = formatValue(p.format, Math.max(0, ...rows.map((r) => r.value ?? 0))).length
+  const widest = formatValue(p.format, Math.max(0, ...allY)).length
   const axisWidth = widest <= 3 ? 32 : 15 + 7 * widest
 
   const bands = bandsFor(p.colorBy)
-  const lo = values.length ? Math.min(...values) : 0
-  const hi = values.length ? Math.max(...values) : 0
+  const lo = allY.length ? Math.min(...allY) : 0
+  const hi = allY.length ? Math.max(...allY) : 0
   // One gradient per bar colour (gradients can't take the referencing bar's colour).
   const barColors: string[] = [...new Set(rows.flatMap((r) => (r.fill ? [r.fill] : [])))]
   const gradientOf = (c: string) => `bar-${uid}-${barColors.indexOf(c)}`
@@ -300,7 +305,7 @@ function Trend({ points, p }: { points: TrendPoint[]; p: TrendChartProps }) {
             {p.baseline && (
               <ReferenceArea y1={p.baseline.mean - p.baseline.sd} y2={p.baseline.mean + p.baseline.sd} fill="var(--chart-band)" fillOpacity={1} ifOverflow="extendDomain" />
             )}
-            {p.reference && (
+            {p.reference?.y != null && (
               <ReferenceLine
                 y={p.reference.y}
                 stroke="var(--chart-cursor)"
@@ -368,12 +373,25 @@ function Trend({ points, p }: { points: TrendPoint[]; p: TrendChartProps }) {
               </Bar>
             )}
             {p.smooth && <Line dataKey="smooth" type="monotone" stroke="var(--foreground)" strokeWidth={2} dot={false} activeDot={false} connectNulls {...anim} />}
+            {hasDynamicRef && (
+              <Line
+                dataKey="ref"
+                type="linear"
+                stroke="var(--chart-cursor)"
+                strokeDasharray="4 4"
+                strokeWidth={1.5}
+                dot={false}
+                activeDot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            )}
           </ComposedChart>
         </ChartFigure>
       )}
-      {(p.baseline || p.target || p.smooth) && values.length > 0 && (
+      {(p.baseline || p.target || p.smooth || hasDynamicRef) && values.length > 0 && (
         <p className={cn("mt-2 text-xs leading-4 font-medium text-muted-foreground")}>
-          {p.target ? "Shaded: your Strain Target" : p.baseline ? "Shaded: your normal range" : `Line: ${p.smooth}-day average`}
+          {p.target ? "Shaded: your Strain Target" : p.baseline ? "Shaded: your normal range" : p.smooth ? `Line: ${p.smooth}-day average` : `Dashed: ${p.reference?.label}`}
         </p>
       )}
     </div>

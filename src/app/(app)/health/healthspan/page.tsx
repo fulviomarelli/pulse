@@ -10,7 +10,9 @@ import { AgeOrb } from "@/components/metrics/AgeOrb"
 import { DetailShell } from "@/components/shells/DetailShell"
 import { EmptyState } from "@/components/shells/EmptyState"
 import { SectionShell } from "@/components/shells/SectionShell"
+import { CkmPanel } from "./CkmPanel"
 import { ContributorCard } from "./ContributorCard"
+import { WhatIfSimulator } from "./WhatIfSimulator"
 import { pageDay, type SearchParams } from "../../_lib/day"
 import { CAPTION } from "@/components/metrics/primitives"
 
@@ -20,9 +22,10 @@ const INFO = {
   title: "About Healthspan",
   body: (
     <p>
-      {AGE_LABEL} estimates how old your body behaves, from nine habits and vitals measured over the last 6 months. Pace of Aging compares your last 30
-      days with those 6 months: 1.0x means aging at the normal rate, below 1.0x slower, above 1.0x faster. Both are estimates for personal insight, not a
-      medical assessment.
+      {AGE_LABEL} v2 uses Google Research&apos;s Coachable Health Age (arXiv:2611.08568v1) with empirically weighted core domains (Sleep, RHR,
+      AZM, Steps), plus optional Blood Pressure (Bundy 2017 / Ettehad 2016 / Luo 2020), VO2 max (FRIEND/Mandsager 2018), Sleep regularity, Strength (flattened past
+      40 min/week), Lean mass, and CKM blood biomarkers (arXiv:2603.27787v4). Pace of Aging compares your last 30 days with the 6-month window.
+      Both are estimates for personal insight, not a medical assessment.
     </p>
   ),
 }
@@ -114,11 +117,11 @@ export default async function HealthspanPage({ searchParams }: PageProps<"/healt
           {hasHistory ? (
             <TrendChart
               label={AGE_LABEL}
-              data={{ value: vm.history.map((p) => ({ date: p.day, value: p.value })), reason: null, provisional: false }}
+              data={{ value: vm.history.map((p) => ({ date: p.day, value: p.value, ref: p.age ?? null })), reason: null, provisional: false }}
               format="decimal1"
               colorBy="single"
               fixedRange="6m"
-              reference={{ y: vm.age, label: "Your age" }}
+              reference={{ label: "Your age" }}
             />
           ) : (
             <EmptyState body="History builds one week at a time." />
@@ -127,10 +130,11 @@ export default async function HealthspanPage({ searchParams }: PageProps<"/healt
       }
       secondary={[
         <ContributorCard key="sleep" title="Sleep" items={group("sleep")} />,
-        // Strain (4 inputs) spans two rows; Sleep (2) and Fitness (3) stack beside it on laptop (U18 HS-01), and it
-        // stretches to their bottom, its rows spread evenly, so both columns end on one line (SYM6).
-        <ContributorCard key="strain" title="Strain" items={group("strain")} className="xl:row-span-2" />,
-        <ContributorCard key="fitness" title="Fitness" items={group("fitness")} />,
+        // Strain (3 inputs) and Fitness (4 inputs) beside Sleep; What-If and CKM span below cleanly.
+        <ContributorCard key="fitness" title="Fitness" items={group("fitness")} className="xl:row-span-2" />,
+        <ContributorCard key="strain" title="Strain" items={group("strain")} />,
+        ...(vm.whatIf ? [<div key="whatif" className="xl:col-span-2"><WhatIfSimulator sim={vm.whatIf} /></div>] : []),
+        ...(vm.ckm ? [<div key="ckm" className="xl:col-span-2"><CkmPanel ckm={vm.ckm} /></div>] : []),
       ]}
     />
   )
